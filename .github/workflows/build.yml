@@ -1,0 +1,67 @@
+name: Build
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  build:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: macOS
+            os: macos-14
+            cmake_args: '-DCMAKE_OSX_ARCHITECTURES="arm64;x86_64" -DCMAKE_OSX_DEPLOYMENT_TARGET=11.0'
+          - name: Windows
+            os: windows-latest
+            cmake_args: ""
+          - name: Linux
+            os: ubuntu-24.04
+            cmake_args: -G Ninja
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Linux dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ninja-build xvfb libasound2-dev libx11-dev libxrandr-dev \
+            libxinerama-dev libxcursor-dev libxcomposite-dev libxext-dev libfreetype-dev libfontconfig1-dev
+
+      - name: Configure
+        shell: bash
+        run: cmake -B build -DCMAKE_BUILD_TYPE=Release ${{ matrix.cmake_args }}
+
+      - name: Build
+        run: cmake --build build --config Release --parallel 4
+
+      - name: Unit tests
+        run: ctest --test-dir build -C Release --output-on-failure
+
+      - name: Ad-hoc code sign (macOS)
+        if: runner.os == 'macOS'
+        run: codesign --force --deep --sign - build/Voice2Midi_artefacts/Release/VST3/Voice2Midi.vst3
+
+      - name: Validate with pluginval
+        shell: bash
+        run: |
+          case "$RUNNER_OS" in
+            Linux)   ZIP=pluginval_Linux.zip;   BIN=./pluginval;                              PRE="xvfb-run -a" ;;
+            macOS)   ZIP=pluginval_macOS.zip;   BIN=./pluginval.app/Contents/MacOS/pluginval; PRE="" ;;
+            Windows) ZIP=pluginval_Windows.zip; BIN=./pluginval.exe;                          PRE="" ;;
+          esac
+          curl -sSL -o pv.zip "https://github.com/Tracktion/pluginval/releases/latest/download/$ZIP"
+          unzip -q -o pv.zip
+          $PRE $BIN --strictness-level 8 --validate-in-process --timeout-ms 600000 \
+            "build/Voice2Midi_artefacts/Release/VST3/Voice2Midi.vst3"
+
+      - name: Upload VST3
+        uses: actions/upload-artifact@v4
+        with:
+          name: Voice2Midi-VST3-${{ matrix.name }}
+          path: build/Voice2Midi_artefacts/Release/VST3/Voice2Midi.vst3
