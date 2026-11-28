@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Voice2Midi Web</title>
+<meta name="description" content="Sing into your microphone. Voice2Midi sends MIDI notes with low latency. Scale lock, chords, drift compensation.">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header>
+  <h1>Voice2Midi <span class="tag">web test</span></h1>
+  <div class="actions">
+    <button id="start" class="primary">Start microphone</button>
+    <button id="demo">Demo voice</button>
+    <button id="panic" title="Stop all notes">Panic</button>
+  </div>
+</header>
+
+<p id="notice" class="notice" hidden></p>
+
+<main>
+  <section class="display">
+    <div class="tuner">
+      <div id="noteName" class="note-name">--</div>
+      <div class="cents-wrap">
+        <canvas id="centsBar" width="420" height="44"></canvas>
+        <div class="readouts"><span id="centsText">0 cents</span><span id="driftText">drift 0 c</span><span id="confText">conf 0%</span></div>
+      </div>
+      <canvas id="levelBar" width="40" height="150" title="Input level. The line is the gate."></canvas>
+    </div>
+    <canvas id="roll" width="900" height="230"></canvas>
+    <div class="status-row">
+      <span id="latencyText">latency: -</span>
+      <span id="midiLog" class="midi-log"></span>
+    </div>
+  </section>
+
+  <section class="panel" id="panel"></section>
+</main>
+
+<footer>
+  <p>Use headphones. Speaker sound in the microphone gives false notes. For MIDI into a DAW: Chrome or Edge, with a virtual MIDI port (loopMIDI on Windows, IAC Driver on macOS). Source and VST3 plugin: the Voice2Midi repository.</p>
+</footer>
+<script type="module" src="app.js"></script>
+</body>
+</html>
