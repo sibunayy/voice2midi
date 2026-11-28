@@ -22,6 +22,19 @@ Use it in Ableton Live to play an instrument with your voice and to record melod
 | Output | MIDI channel, octave, transpose, dynamic or fixed velocity, legato mode. |
 | Retrigger on attack | A new syllable on the same pitch ("da da da") gives a new note. |
 
+## Web app (browser test version)
+
+A browser version of the same engine is in `web/`. It uses Web Audio and Web MIDI. No install.
+
+- Live page: published by GitHub Pages from the `main` branch (see **Settings > Pages** for the address).
+- Click **Start microphone**. Click **Demo voice** to test without a microphone.
+- A built-in synth plays the notes. Use headphones.
+- MIDI out to a DAW: Chrome or Edge on a computer. Create a virtual MIDI port first (loopMIDI on Windows, IAC Driver on macOS). Then choose it in **MIDI out**.
+- Safari and iOS: the audio and the built-in synth work. Web MIDI is not available.
+- Engine tests: `node web/test/engine.test.mjs`. Run the page locally: `python3 -m http.server --directory web`, then open `http://localhost:8000`.
+- The web engine is a JavaScript port of `src/dsp`. Behaviour matches the plugin. Keep both in step when you change one.
+- Browser audio adds delay (input and output buffers). The plugin is faster for live playing.
+
 ## Install
 
 1. Open the latest successful run on the **Actions** tab of this repository.
