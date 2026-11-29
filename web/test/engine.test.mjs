@@ -40,7 +40,8 @@ const ons = (ev) => ev.filter((e) => e.type === 'on');
 
 // 1. Accuracy and latency E2..C6
 for (let m = 40; m <= 84; m += 4) {
-  const { events } = run(voice(0.5, () => m), { lowestHz: 70 });
+  // Fastest settings: no attack settle, minimum start stability.
+  const { events } = run(voice(0.5, () => m), { lowestHz: 70, attackSettleMs: 0, stableHops: 2 });
   const on = ons(events);
   ok(on.length >= 1 && on[0].note === m, `note ${m}: got ${on[0] && on[0].note}`);
   if (on.length) {

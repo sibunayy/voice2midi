@@ -74,14 +74,16 @@ Tips:
 - Lowest / Highest Pitch: the range of your voice. Notes outside are ignored. A narrow range gives fewer errors.
 - Advanced gate: separate Gate (dB) and Confidence controls. A note starts at the Confidence value. A sounding note keeps tracking down to 20 points lower while the pitch stays near the note.
 - Confidence meter: shows the pitch clarity. It reads zero while the level is under the gate.
-- Min Length: a note must sound this long before it can change to a different note.
+- Min Length: a note must sound this long before it can change to a different note. Default 60 ms.
 - Release Hold: short breaks (consonants) shorter than this do not stop the note.
 
 **Notes & Scale**
 - Key, Scale, Custom scale notes: the notes that are allowed.
 - Snap Strength, Note Hold, Attack Settle: see Features.
-- Note change time (plugin: "Change Time"): how long a new pitch must hold before the note changes. Default 30 ms. A glide between two notes passes other notes. They do not hold long enough, so they make no extra notes. Lower = faster note changes, more passing notes.
-- Start stability (web slider; plugin: host automation only): the number of analysis steps (1.3 ms each) a first note must hold before it starts. Higher = fewer wrong notes, more delay.
+- Note change time (plugin: "Change Time"): how long a new pitch must hold before the note changes. Default 15 ms. A glide between two notes passes other notes. They do not hold long enough, so they make no extra notes. Lower = faster note changes, more passing notes.
+- Start stability (web slider; plugin: host automation only): the number of analysis steps (1.3 ms each) a first note must hold before it starts. Default 4. Higher = fewer wrong notes, more delay.
+- Attack Settle: default 20 ms. A first note that starts on a scoop (a slide up into the note) waits up to this time for the pitch to arrive. A steady attack starts at once. 0 = fastest start, more wrong first notes.
+- Drift guard (always on): slow pitch drift inside a long note does not change the note. A note changes after a fast pitch move or a new syllable, or when the pitch moves more than 1.2 semitones away.
 
 **Drift & Pitch Bend**
 - Drift compensation, Drift Speed (seconds to adapt), Reset drift.
@@ -98,7 +100,8 @@ Tips:
 A pitch tracker must hear about 1.75 cycles of a sound wave before it knows the pitch. Low notes have longer cycles, so low notes have more delay. This is physics, not a setting.
 Total delay you hear = Ableton input buffer + Voice2Midi detection + instrument attack + Ableton output buffer.
 
-Measured detection delay (tests in `tests/test_main.cpp`, 48 kHz):
+Measured detection delay with the fastest settings (Attack Settle 0, Start stability 2; tests in `tests/test_main.cpp`, 48 kHz).
+The defaults add about 3 to 5 ms on a clean tone. On real singing they find the right note sooner, see the benchmark below.
 
 | Note | Delay |
 |---|---|
@@ -149,9 +152,25 @@ python bench/run_bench.py --runner build/v2m_offline --data path/to/vocadito --p
 | coverage | Share of sung time with the right note sounding | Higher |
 | extraPerMin | Played notes that match no sung note, per minute | Lower |
 | fragments | Extra notes per sung note (broken long notes, passing notes) | Lower |
+| breaks | New notes that start inside a sung note (after its first 60 ms) | Lower |
+| shortPerMin | Notes shorter than 30 ms per minute (clicks) | Lower |
 | latencyMs | Median delay of note starts after the label | Lower |
 
-Two human annotators agree at about noteF 0.63, coverage 0.76 and 0.08 fragments. That is the practical best score.
+Two human annotators agree at about noteF 0.63, coverage 0.76, 0.08 fragments and 0.08 breaks. That is the practical best score.
+
+Results (40 tracks):
+
+| Metric | v0.1 (before) | Now | Humans |
+|---|---|---|---|
+| noteF | 0.154 | 0.285 | 0.63 |
+| onsetF | 0.408 | 0.565 | 0.82 |
+| coverage | 0.559 | 0.534 | 0.76 |
+| extraPerMin | 175 | 148 | 45 |
+| breaks | 0.67 | 0.47 | 0.08 |
+| latencyMs (median) | 65 | 45 | 0 |
+
+The pitch detector is accurate on these voices (89 % of frames within 50 cents of the labels, 2 % octave errors).
+Most errors come from note decisions in smooth singing: glides, scoops and slow drift. That is the next area of work.
 
 ## Build from source
 

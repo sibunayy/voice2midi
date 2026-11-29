@@ -32,7 +32,7 @@ AudioProcessorValueTreeState::ParameterLayout createParameterLayout() {
     f(ParamID::sensitivity, "Sensitivity", { 0.0f, 1.0f, 0.01f }, 0.5f, pct);
     b(ParamID::advanced, "Advanced Gate", false);
     f(ParamID::gate, "Gate Threshold", { -80.0f, -10.0f, 0.5f }, -50.0f, dB);
-    f(ParamID::confidence, "Pitch Confidence", { 0.40f, 0.98f, 0.01f }, 0.70f, pct);
+    f(ParamID::confidence, "Pitch Confidence", { 0.40f, 0.98f, 0.01f }, 0.80f, pct);
     f(ParamID::lowest, "Lowest Pitch", NormalisableRange<float>(50.0f, 400.0f, 1.0f, 0.5f), 80.0f, hz);
     f(ParamID::highest, "Highest Pitch", NormalisableRange<float>(400.0f, 2000.0f, 1.0f, 0.5f), 1400.0f, hz);
 
@@ -41,12 +41,12 @@ AudioProcessorValueTreeState::ParameterLayout createParameterLayout() {
     c(ParamID::scale, "Scale", v2m::scaleNames(), 0);
     f(ParamID::snap, "Snap Strength", { 0.0f, 1.0f, 0.01f }, 1.0f, pct);
     f(ParamID::hysteresis, "Note Hold", { 0.0f, 50.0f, 1.0f }, 25.0f, ct);
-    i(ParamID::stability, "Note Stability", 1, 8, 2);
-    f(ParamID::changeTime, "Note Change Time", { 0.0f, 120.0f, 1.0f }, 30.0f, ms);
-    f(ParamID::minNote, "Min Note Length", { 0.0f, 200.0f, 1.0f }, 40.0f, ms);
+    i(ParamID::stability, "Note Stability", 1, 8, 4);
+    f(ParamID::changeTime, "Note Change Time", { 0.0f, 120.0f, 1.0f }, 15.0f, ms);
+    f(ParamID::minNote, "Min Note Length", { 0.0f, 200.0f, 1.0f }, 60.0f, ms);
     f(ParamID::release, "Release Hold", { 5.0f, 200.0f, 1.0f }, 30.0f, ms);
     b(ParamID::retrigger, "Retrigger On Attack", true);
-    f(ParamID::settle, "Attack Settle", { 0.0f, 80.0f, 1.0f }, 0.0f, ms);
+    f(ParamID::settle, "Attack Settle", { 0.0f, 80.0f, 1.0f }, 20.0f, ms);
     for (int pc = 0; pc < 12; ++pc)
         b(ParamID::custom(pc), String("Custom ") + v2m::keyNames()[pc], true);
 

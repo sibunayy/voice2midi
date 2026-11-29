@@ -47,7 +47,7 @@ struct EngineParams {
     float sensitivity = 0.5f;      // 0..1. Sets gate and confidence together.
     bool advanced = false;         // true: use gateDb/confidence below.
     float gateDb = -50.0f;
-    float confidence = 0.70f;
+    float confidence = 0.80f;
     float lowestHz = 90.0f;
     float highestHz = 1400.0f;
     // Scale lock and note decision
@@ -56,19 +56,28 @@ struct EngineParams {
     uint16_t customMask = 0x0FFF;
     float snapStrength = 1.0f;     // 1 = only scale notes. Lower = accurate off-scale notes pass.
     float hysteresisCents = 25.0f;
-    int stableHops = 2;            // hops (64 samples) a first note must hold before it starts
-    float changeMs = 30.0f;        // time a new pitch must hold before the note changes
-    float minNoteMs = 40.0f;
+    int stableHops = 4;            // hops (64 samples) a first note must hold before it starts
+    float changeMs = 15.0f;        // time a new pitch must hold before the note changes
+    // Drift guard: a note change needs a pitch move of moveSt (st) within moveWindowMs, or a
+    // new attack. Slow drift inside a sung note does not change it. 0 = off.
+    float moveSt = 0.8f;
+    float moveWindowMs = 60.0f;
+    float farSt = 1.2f;            // deviations beyond this always count as a change
+    float glideSpeed = 35.0f;      // st/s: a faster pitch is still gliding, no note change yet
+    float minNoteMs = 60.0f;
     float releaseMs = 30.0f;
     bool retrigger = true;
-    float attackSettleMs = 0.0f;   // max wait for a scooped attack to settle. 0 = fastest.
+    float attackSettleMs = 20.0f;   // max wait for a scooped attack to settle. 0 = fastest.
     float settleCents = 25.0f;     // early start allowed if this close to a note
     float slideRate = 4.0f;        // semitones/second that counts as "still sliding"
 
     float onsetDb = 14.0f;   // level rise that counts as a new syllable
+    // Tuning reference: cents added to A4 = 440 Hz (for example -30 for a flat singer).
+    float tuningCents = 0.0f;
     // Drift
     bool driftCompensation = false;
     float driftSeconds = 6.0f;
+    float driftMaxSpeed = 8.0f;    // st/s: only steadier hops teach the tuning
     // Pitch bend output
     bool bendEnabled = false;
     float bendRange = 2.0f;        // semitones, match the instrument
@@ -98,7 +107,6 @@ struct EngineMeters {
 class VoiceEngine {
 public:
     static constexpr int hopSize = 64;
-    static constexpr double maxSlideSpeed = 35.0; // semitones per second
 
     void prepare(double sampleRate);
     void reset();
@@ -148,6 +156,10 @@ private:
     int activeChannel = 1;
     int candidate = -1, candidateCount = 0;
     double changeTime = 0.0;       // time the candidate has held while a note sounds
+    static constexpr int longMask = 127;
+    double longHist[longMask + 1] {}; // filtered pitch of the newest voiced hops
+    int longCount = 0, longPos = 0;
+    double timeSinceArticulation = 1.0;
     bool prevVoiced = false;
     double onsetPending = 0.0;
     float confSmoothed = 0.0f;

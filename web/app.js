@@ -10,14 +10,17 @@ let params = { ...DEFAULT_PARAMS };
 let synth = { ...SYNTH_DEFAULT };
 let passThrough = false;
 let midiOutId = '';
+// Settings version. Raise it when the engine defaults change, so saved engine settings
+// from an older version do not hide the new defaults. Sound and MIDI choices stay.
+const SETTINGS_VERSION = 2;
 try {
   const saved = JSON.parse(localStorage.getItem('v2m-web') || '{}');
-  Object.assign(params, saved.params || {});
+  if (saved.version === SETTINGS_VERSION) Object.assign(params, saved.params || {});
   Object.assign(synth, saved.synth || {});
   passThrough = !!saved.pass; midiOutId = saved.midiOut || '';
 } catch { /* ignore */ }
 const save = () => {
-  try { localStorage.setItem('v2m-web', JSON.stringify({ params, synth, pass: passThrough, midiOut: midiOutId })); } catch { /* ignore */ }
+  try { localStorage.setItem('v2m-web', JSON.stringify({ version: SETTINGS_VERSION, params, synth, pass: passThrough, midiOut: midiOutId })); } catch { /* ignore */ }
 };
 
 // ---------- control schema ----------

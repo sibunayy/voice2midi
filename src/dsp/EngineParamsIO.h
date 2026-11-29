@@ -13,9 +13,9 @@ namespace v2m {
 #define V2M_PARAM_FIELDS(X) \
     X(inputGainDb, F) X(sensitivity, F) X(advanced, B) X(gateDb, F) X(confidence, F) \
     X(lowestHz, F) X(highestHz, F) X(key, I) X(scale, S) X(customMask, M) \
-    X(snapStrength, F) X(hysteresisCents, F) X(stableHops, I) X(changeMs, F) X(minNoteMs, F) \
+    X(snapStrength, F) X(hysteresisCents, F) X(stableHops, I) X(changeMs, F) X(glideSpeed, F) X(moveSt, F) X(moveWindowMs, F) X(farSt, F) X(minNoteMs, F) \
     X(releaseMs, F) X(retrigger, B) X(attackSettleMs, F) X(settleCents, F) X(slideRate, F) \
-    X(onsetDb, F) X(driftCompensation, B) X(driftSeconds, F) X(bendEnabled, B) X(bendRange, F) \
+    X(onsetDb, F) X(tuningCents, F) X(driftCompensation, B) X(driftSeconds, F) X(driftMaxSpeed, F) X(bendEnabled, B) X(bendRange, F) \
     X(bendAmount, F) X(bendSmoothMs, F) X(channel, I) X(octave, I) X(transpose, I) \
     X(dynamicVelocity, B) X(fixedVelocity, I) X(chord, C) X(inversion, I) X(openVoicing, B) X(legato, B)
 

@@ -87,7 +87,8 @@ static void testLatency() {
     for (int note = 40; note <= 84; note += 2) {
         double worst = 0;
         for (int phaseCase = 0; phaseCase < 4; ++phaseCase) {
-            EngineParams p; p.lowestHz = 75.0f;
+            // Fastest settings: no attack settle, minimum start stability.
+            EngineParams p; p.lowestHz = 75.0f; p.attackSettleMs = 0.0f; p.stableHops = 2;
             VoiceEngine* e = makeEngine(p);
             const double start = 0.1 + phaseCase * 0.00037; // vary hop alignment
             auto sig = synth(0.3, [&](double t) { return t < start ? -1.0 : (double) note; });

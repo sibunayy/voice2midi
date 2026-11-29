@@ -176,7 +176,7 @@ int main(int argc, char** argv) {
     write(notesPath, "onset_s,offset_s,note,velocity,channel\n", notes.rows.str());
     write(hopsPath, "time_s,freq_hz,confidence,level_db,gate,onset,voiced,sung,held\n", hops.rows.str());
     const double seconds = (double) audio.size() / rate;
-    std::cerr << input << ": " << notes.count << " notes, " << seconds << " s audio, CPU "
+    std::cerr << input << ": drift " << engine.driftCents() << " ct, " << notes.count << " notes, " << seconds << " s audio, CPU "
               << (seconds > 0 ? 100.0 * cpu / seconds : 0.0) << " % of real time\n";
     return 0;
 }

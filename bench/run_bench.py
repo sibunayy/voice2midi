@@ -14,6 +14,9 @@ Metrics (mean over tracks, each track scored against every annotator it has):
   coverage     share of labelled singing time with the correct note sounding
   extraPerMin  played notes that match no label, per minute of audio
   fragments    extra notes per labelled note (broken sustains, passing notes)
+  breaks       played notes that start inside a labelled note (after its first 60 ms
+               and before its last 30 ms), per labelled note: broken sustained notes
+  shortPerMin  played notes shorter than 30 ms, per minute (clicks, flicker)
   latencyMs    median delay of matched note-ons after the label onset
   latencyP90   90th percentile of that delay
 
@@ -93,12 +96,20 @@ def fragments(ref_iv, est_iv, min_overlap=0.03):
     return extra / len(ref_iv)
 
 
+def breaks(ref_iv, est_iv, head=0.06, tail=0.03):
+    if len(ref_iv) == 0:
+        return 0.0
+    on = est_iv[:, 0] if len(est_iv) else np.zeros(0)
+    n = sum(int(np.count_nonzero((on > a + head) & (on < b - tail))) for a, b in ref_iv)
+    return n / len(ref_iv)
+
+
 def score(ref_iv, ref_m, est_iv, est_m, seconds):
     ref_hz, est_hz = midi_to_hz(ref_m), midi_to_hz(est_m)
     out = {}
     if len(est_iv) == 0:
         return dict(noteF=0.0, noteF_off=0.0, onsetF=0.0, coverage=0.0, extraPerMin=0.0,
-                    fragments=0.0, delays=[])
+                    fragments=0.0, breaks=0.0, shortPerMin=0.0, delays=[])
     _, _, out["noteF"], _ = mir_eval.transcription.precision_recall_f1_overlap(
         ref_iv, ref_hz, est_iv, est_hz, onset_tolerance=ONSET_TOL, pitch_tolerance=50.0, offset_ratio=None)
     _, _, out["noteF_off"], _ = mir_eval.transcription.precision_recall_f1_overlap(
@@ -108,6 +119,8 @@ def score(ref_iv, ref_m, est_iv, est_m, seconds):
                                                  pitch_tolerance=50.0, offset_ratio=None)
     out["extraPerMin"] = (len(est_iv) - len(matched)) / (seconds / 60.0)
     out["fragments"] = fragments(ref_iv, est_iv)
+    out["breaks"] = breaks(ref_iv, est_iv)
+    out["shortPerMin"] = float(np.count_nonzero(est_iv[:, 1] - est_iv[:, 0] < 0.03)) / (seconds / 60.0)
     out["coverage"] = coverage(ref_iv, ref_m, est_iv, est_m)
     # Latency: wider window, so late notes still count as late (not as missing).
     wide = mir_eval.transcription.match_notes(ref_iv, ref_hz, est_iv, est_hz, onset_tolerance=0.15,
@@ -137,7 +150,7 @@ def run_track(args, wav, refs):
     return results
 
 
-KEYS = ["noteF", "noteF_off", "onsetF", "coverage", "extraPerMin", "fragments"]
+KEYS = ["noteF", "noteF_off", "onsetF", "coverage", "extraPerMin", "fragments", "breaks", "shortPerMin"]
 
 
 def main():
@@ -150,6 +163,8 @@ def main():
     ap.add_argument("--baseline", help="baseline summary JSON")
     ap.add_argument("--check", action="store_true", help="exit 1 if the result is worse than the baseline")
     ap.add_argument("--per-track", action="store_true")
+    ap.add_argument("--subset", choices=["all", "odd", "even"], default="all",
+                    help="use only odd or even track numbers (tune on one, check on the other)")
     args = ap.parse_args()
 
     wavs = sorted(glob.glob(os.path.join(args.data, "Audio", "*.wav")),
@@ -158,6 +173,9 @@ def main():
     for wav in wavs:
         base = os.path.splitext(os.path.basename(wav))[0]
         refs = sorted(glob.glob(os.path.join(args.data, "Annotations", "Notes", base + "_notes*.csv")))
+        num = int("".join(c for c in base if c.isdigit()) or 0)
+        if args.subset != "all" and (num % 2 == 1) != (args.subset == "odd"):
+            continue
         if refs:
             jobs.append((wav, refs))
     if not jobs:
@@ -195,10 +213,12 @@ def main():
         base = json.load(open(args.baseline))["summary"]
         # Higher is better for these. Lower is better for the others.
         higher = {"noteF": 0.01, "noteF_off": 0.01, "onsetF": 0.01, "coverage": 0.01}
-        lower = {"extraPerMin": 1.0, "fragments": 0.02, "latencyMs": 3.0}
+        lower = {"extraPerMin": 1.0, "fragments": 0.02, "breaks": 0.02, "shortPerMin": 1.0, "latencyMs": 3.0}
         worse = []
         print("\nCompared with the baseline")
         for k, tol in list(higher.items()) + list(lower.items()):
+            if k not in base:
+                continue
             delta = summary[k] - base[k]
             bad = (delta < -tol) if k in higher else (delta > tol)
             print("  %-12s %8.3f -> %8.3f (%+.3f)%s" % (k, base[k], summary[k], delta, "  WORSE" if bad else ""))
