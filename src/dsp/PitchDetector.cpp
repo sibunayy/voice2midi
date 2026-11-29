@@ -92,12 +92,19 @@ PitchDetector::Result PitchDetector::analyze(int newestOnly) {
         }
     }
     if (tau < 0) {
-        // Short frame without a clear dip: wait for more sound / drop the pitch.
-        if (shortFrame) { if (++badFrames >= 3) forgetPitch(); return r; }
-        // No clear dip: use the global minimum (confidence will be low).
+        // No clear dip (breathy or vibrato voice). Find the deepest dip. Then take the
+        // first local minimum that is almost as deep. This avoids octave-down errors,
+        // where the dip at 2 periods is slightly deeper than the dip at 1 period.
         float best = 1e9f;
-        for (int t = tauMin; t < tauLimit; ++t)
-            if (cmnd[(size_t) t] < best) { best = cmnd[(size_t) t]; tau = t; }
+        for (int t = tauMin; t < tauLimit; ++t) best = std::min(best, cmnd[(size_t) t]);
+        if (best > 0.55f) {
+            // Noise or an unvoiced sound.
+            if (shortFrame) { if (++badFrames >= 3) forgetPitch(); }
+            return r;
+        }
+        for (int t = tauMin + 1; t < tauLimit - 1; ++t) {
+            if (cmnd[(size_t) t] <= best + 0.10f && cmnd[(size_t) t] <= cmnd[(size_t) t - 1] && cmnd[(size_t) t] < cmnd[(size_t) t + 1]) { tau = t; break; }
+        }
         if (tau < 0) return r;
     }
 
@@ -117,7 +124,7 @@ PitchDetector::Result PitchDetector::analyze(int newestOnly) {
     r.frequency = (float) (fsd / betterTau);
     r.confidence = std::clamp(1.0f - cmnd[(size_t) tau], 0.0f, 1.0f);
     if (r.frequency < lowestHz * 0.97f || r.frequency > highestHz * 1.03f) r.confidence = 0.0f;
-    if (r.confidence >= 0.8f) { lastTau = betterTau; badFrames = 0; }
+    if (r.confidence >= 0.7f) { lastTau = betterTau; badFrames = 0; }
     else if (++badFrames >= 3) forgetPitch();
     return r;
 }

@@ -8,6 +8,7 @@ void VoiceEngine::prepare(double sampleRate) {
     fs = sampleRate > 0 ? sampleRate : 48000.0;
     hopSeconds = hopSize / fs;
     envRelease = (float) std::exp(-1.0 / (0.030 * fs));
+    powerCoef = (float) (1.0 - std::exp(-1.0 / (0.008 * fs)));
     detector.prepare(fs);
     setParams(params);
     reset();
@@ -16,12 +17,13 @@ void VoiceEngine::prepare(double sampleRate) {
 void VoiceEngine::reset() {
     detector.reset();
     gate.reset();
-    envelope = 0.0f;
+    envelope = 0.0f; power = 0.0f;
     hopCounter = 0;
     hopsSinceGateOpen = 0;
     held = -1;
     activeOut = Chord {};
-    candidate = -1; candidateCount = 0;
+    candidate = -1; candidateCount = 0; changeTime = 0.0;
+    prevVoiced = false; confSmoothed = 0.0f; onsetPending = 0.0;
     heldTime = unvoicedTime = 0.0; timeSinceOnset = 1.0;
     medianCount = medianPos = 0;
     historyCount = historyPos = 0; voicedTime = 0.0;
@@ -33,6 +35,7 @@ void VoiceEngine::reset() {
 void VoiceEngine::setParams(const EngineParams& p) {
     params = p;
     params.stableHops = std::clamp(params.stableHops, 1, 16);
+    params.changeMs = std::clamp(params.changeMs, 0.0f, 200.0f);
     params.channel = std::clamp(params.channel, 1, 16);
     params.fixedVelocity = std::clamp(params.fixedVelocity, 1, 127);
     params.bendRange = std::clamp(params.bendRange, 1.0f, 48.0f);
@@ -43,7 +46,7 @@ void VoiceEngine::setParams(const EngineParams& p) {
     } else {
         const float s = std::clamp(params.sensitivity, 0.0f, 1.0f);
         gateDb = -30.0f - 40.0f * s;        // 0 -> -30 dB, 1 -> -70 dB
-        confThreshold = 0.92f - 0.32f * s;  // 0 -> 0.92,   1 -> 0.60
+        confThreshold = 0.88f - 0.38f * s;  // 0 -> 0.88,   1 -> 0.50
     }
     detector.setRange(params.lowestHz, params.highestHz);
     scaleLock.set(params.key, params.scale, params.customMask);
@@ -61,6 +64,7 @@ void VoiceEngine::process(const float* mono, int numSamples, EventSink& sink) {
         detector.pushInput(x);
         const float ax = std::abs(x);
         envelope = ax > envelope ? ax : envelope * envRelease;
+        power += (x * x - power) * powerCoef;
         if (++hopCounter >= hopSize) {
             hop(i, sink);
             hopCounter = 0;
@@ -80,18 +84,32 @@ int VoiceEngine::snap(double m) const {
 
 void VoiceEngine::hop(int offset, EventSink& sink) {
     const bool wasOpen = gate.isOpen();
-    const bool onset = gate.update(envelope, gateDb, params.onsetDb);
+    const bool onset = gate.update(envelope, power, gateDb, params.onsetDb);
+    // An attack can arrive before the pitch of the new syllable is known. Remember it
+    // for a short time, so a repeated syllable on the same pitch still retriggers.
+    if (onset) onsetPending = 0.08;
+    else onsetPending = std::max(0.0, onsetPending - hopSeconds);
+    // A level rise inside a sound that is already tracked (a stressed syllable, a
+    // crescendo) must not reset the pitch tracker. Only a rise after a lost pitch does.
     if (!gate.isOpen()) { hopsSinceGateOpen = 0; detector.forgetPitch(); }
-    else if (!wasOpen || onset) { hopsSinceGateOpen = 1; detector.forgetPitch(); }
+    else if (!wasOpen || (onset && !prevVoiced)) { hopsSinceGateOpen = 1; detector.forgetPitch(); }
     else ++hopsSinceGateOpen;
     // After an attack, analyse only the new sound, so old sound or silence in
     // the frame cannot cause octave errors or delay. The gate opens in the hop
     // where the sound starts, so the sound is about (hops - 0.5) hops long.
     const int newest = gate.isOpen()
         ? std::max(1, ((2 * hopsSinceGateOpen - 1) * hopSize / 2) / detector.decimationFactor()) : 0;
-    const PitchDetector::Result pr = detector.analyze(newest);
+    // Under the gate the signal is noise. Do not analyse it: the result is random.
+    PitchDetector::Result pr;
+    if (gate.isOpen()) pr = detector.analyze(newest);
     meters.levelDb.store(gate.level());
-    meters.confidence.store(pr.confidence);
+    {
+        // Smooth the meter: quick rise, slower fall. Zero under the gate.
+        const float target = gate.isOpen() ? pr.confidence : 0.0f;
+        confSmoothed += (target - confSmoothed) * (target > confSmoothed ? 0.35f : 0.06f);
+        if (!gate.isOpen() && confSmoothed < 0.01f) confSmoothed = 0.0f;
+        meters.confidence.store(confSmoothed);
+    }
 
     heldTime += hopSeconds;
     timeSinceOnset += hopSeconds;
@@ -100,17 +118,29 @@ void VoiceEngine::hop(int offset, EventSink& sink) {
         stopNotes(offset, sink);
     }
 
-    const bool voiced = gate.isOpen() && pr.frequency > 0.0f && pr.confidence >= confThreshold;
+    // Starting a note needs the full confidence. A sounding note keeps tracking with a
+    // lower confidence, as long as the pitch stays near the held note. Breathy voices and
+    // vibrato lower the confidence, but they do not change the note.
+    bool confident = pr.confidence >= confThreshold;
+    if (!confident && held >= 0 && pr.frequency > 0.0f && pr.confidence >= std::max(0.35f, confThreshold - 0.2f)) {
+        const double mm = 69.0 + 12.0 * std::log2(pr.frequency / 440.0) - drift / 100.0;
+        confident = std::abs(mm - held) < 1.0;
+    }
+    const bool voiced = gate.isOpen() && pr.frequency > 0.0f && confident;
+    prevVoiced = voiced;
     if (!voiced) {
         meters.sungNote.store(-1.0f);
-        candidate = -1; candidateCount = 0;
+        candidate = -1; candidateCount = 0; changeTime = 0.0;
         historyCount = 0; voicedTime = 0.0;
         if (held >= 0) {
             unvoicedTime += hopSeconds;
-            if (unvoicedTime * 1000.0 >= params.releaseMs || (!gate.isOpen() && gate.level() < gateDb - 20.0f))
+            // While the gate is open, a short loss of pitch (consonant, breath, noisy
+            // frame) must not end the note. Only a closed gate ends it at the release time.
+            const double holdMs = gate.isOpen() ? std::max((double) params.releaseMs, 50.0) : (double) params.releaseMs;
+            if (unvoicedTime * 1000.0 >= holdMs || (!gate.isOpen() && gate.level() < gateDb - 20.0f))
                 stopNotes(offset, sink);
         }
-        if (held < 0) medianCount = 0;
+        medianCount = 0;   // do not mix pitches from before and after a gap
         return;
     }
     unvoicedTime = 0.0;
@@ -173,27 +203,37 @@ void VoiceEngine::hop(int offset, EventSink& sink) {
         const double margin = std::abs(m - held) - std::abs(m - c);
         const bool clearlyNew = !heldStillAllowed || margin > 2.0 * params.hysteresisCents / 100.0;
         if (clearlyNew) {
-            if (c == candidate) ++candidateCount; else { candidate = c; candidateCount = 1; }
-            if (candidateCount >= params.stableHops && heldTime * 1000.0 >= params.minNoteMs) {
+            // The new pitch must hold for the change time, and must not be moving fast.
+            // A glide between two notes passes other notes. They never hold long enough.
+            if (c == candidate) changeTime += hopSeconds; else { candidate = c; changeTime = hopSeconds; }
+            if (pitchSpeed() > maxSlideSpeed) changeTime = 0.0;
+            // A jump of one octave is the most common tracking error. Ask for more proof.
+            const int jump = std::abs(c - held);
+            const double needMs = params.changeMs * ((jump == 12 || jump == 11 || jump == 13) ? 1.6 : 1.0);
+            if (changeTime * 1000.0 >= needMs && heldTime * 1000.0 >= params.minNoteMs) {
                 changeNotes(c, velocityFromLevel(), offset, sink);
                 changed = true;
             }
         } else {
-            candidate = held; candidateCount = 0;
+            candidate = held; changeTime = 0.0;
         }
     } else {
-        candidate = held; candidateCount = 0;
+        candidate = held; changeTime = 0.0;
     }
 
     // Repeated syllables on the same pitch ("da da da") retrigger the note.
-    if (!changed && onset && params.retrigger && timeSinceOnset > 0.08
+    // Only when the pitch is the held note. If the pitch differs, a note change is
+    // pending and replaces the held note, so a retrigger of the old note would be wrong.
+    if (changed) onsetPending = 0.0;
+    if (!changed && onsetPending > 0.0 && c == held && params.retrigger && timeSinceOnset > 0.08
         && heldTime * 1000.0 >= params.minNoteMs) {
+        onsetPending = 0.0;
         const int n = held;
         stopNotes(offset, sink);
         startNotes(n, velocityFromLevel(), offset, sink);
         changed = true;
     }
-    if (onset) timeSinceOnset = 0.0;
+    if (onset || onsetPending > 0.0) timeSinceOnset = 0.0;
 
     // Drift compensation: slowly learn the singer's tuning offset.
     if (params.driftCompensation && !changed && heldTime > 0.08) {
@@ -206,6 +246,14 @@ void VoiceEngine::hop(int offset, EventSink& sink) {
 
     meters.centsOff.store((float) ((m - held) * 100.0));
     updateBend(raw, offset, sink, changed);
+}
+
+// Pitch speed in semitones per second over the last 8 voiced hops.
+double VoiceEngine::pitchSpeed() const {
+    if (historyCount < 8) return 0.0;
+    const double newest = history[(historyPos - 1) & 7];
+    const double oldest = history[historyPos & 7];
+    return std::abs(newest - oldest) / (7.0 * hopSeconds);
 }
 
 void VoiceEngine::updateBend(double sung, int offset, EventSink& sink, bool force) {
@@ -257,7 +305,7 @@ void VoiceEngine::startNotes(int note, int velocity, int offset, EventSink& sink
     }
     held = note;
     heldTime = 0.0;
-    candidate = note; candidateCount = 0;
+    candidate = note; candidateCount = 0; changeTime = 0.0;
     meters.heldNote.store(note);
 }
 
@@ -286,7 +334,7 @@ void VoiceEngine::changeNotes(int note, int velocity, int offset, EventSink& sin
     activeOut = next;
     held = note;
     heldTime = 0.0;
-    candidate = note; candidateCount = 0;
+    candidate = note; candidateCount = 0; changeTime = 0.0;
     meters.heldNote.store(note);
 }
 
@@ -298,7 +346,7 @@ void VoiceEngine::stopNotes(int offset, EventSink& sink) {
     }
     activeOut = Chord {};
     held = -1;
-    candidate = -1; candidateCount = 0;
+    candidate = -1; candidateCount = 0; changeTime = 0.0;
     unvoicedTime = 0.0;
     meters.heldNote.store(-1);
 }

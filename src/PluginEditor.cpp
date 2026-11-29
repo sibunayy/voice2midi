@@ -183,7 +183,7 @@ Voice2MidiEditor::Voice2MidiEditor(Voice2MidiProcessor& p)
     addChoice(sc, ParamID::scale, "Scale");
     addKnob(sc, ParamID::snap, "Snap Strength");
     addKnob(sc, ParamID::hysteresis, "Note Hold");
-    addKnob(sc, ParamID::stability, "Stability");
+    addKnob(sc, ParamID::changeTime, "Change Time");
     addKnob(sc, ParamID::settle, "Attack Settle");
     addToggle(sc, ParamID::retrigger, "Retrigger on attack");
 

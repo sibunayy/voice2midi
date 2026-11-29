@@ -131,5 +131,86 @@ for (const fs of [44100, 96000]) {
   ok(on.length === 1 && on[0].note === 64, `rate ${fs}`);
 }
 
+
+// 11. Realistic voice: vibrato, breath noise, formants, glides between notes.
+// Same scenarios as tests/test_voice.cpp. They reproduce passing notes, broken
+// sustained notes and an unstable confidence meter.
+function realVoice(notes, total, { vib = 35, glideMs = 70, breath = 0.05, f1 = 650, f2 = 1500, amp = 0.25, seed = 5 } = {}) {
+  const n = Math.round(total * FS), out = new Float32Array(n);
+  let rs = seed >>> 0;
+  const rnd = () => { rs = (rs * 1664525 + 1013904223) >>> 0; return rs / 4294967296 - 0.5; };
+  const gauss = () => (rnd() + rnd() + rnd() + rnd()) * 1.7;
+  let ph = 0, jit = 0, lp = 0, lp2 = 0;
+  for (let i = 0; i < n; i++) {
+    const t = i / FS;
+    const k = notes.findIndex((x) => t >= x.start && t < x.end);
+    let v = 0;
+    if (k >= 0) {
+      const x = notes[k], age = t - x.start;
+      let base = x.midi;
+      if (k > 0 && Math.abs(notes[k - 1].end - x.start) < 1e-9) {
+        const g = Math.min(1, age / (glideMs / 1000)), sm = g * g * (3 - 2 * g);
+        base = notes[k - 1].midi + (x.midi - notes[k - 1].midi) * sm;
+      }
+      const vibPh = 2 * Math.PI * 5.5 * t, ramp = Math.min(1, age / 0.25);
+      jit = 0.995 * jit + 0.0004 * gauss();
+      const m = base + vib / 100 * ramp * Math.sin(vibPh) + jit;
+      ph += 2 * Math.PI * midiHz(m) / FS;
+      const f0 = midiHz(m), hmax = Math.min(40, Math.floor(4000 / f0));
+      let sum = 0;
+      for (let h = 1; h <= hmax; h++) {
+        const f = h * f0;
+        const r1 = 1 / (1 + Math.pow((f - f1) / 180, 2)), r2 = 0.6 / (1 + Math.pow((f - f2) / 250, 2));
+        sum += (1 / h) * (0.25 + 3 * r1 + 2 * r2) * Math.sin(h * ph);
+      }
+      let env = Math.min(1, age / 0.025);
+      const next = notes[k + 1], touches = next && Math.abs(next.start - x.end) < 1e-9;
+      if (!touches) env *= Math.min(1, (x.end - t) / 0.08);
+      env *= Math.pow(10, 2 * ramp * Math.sin(vibPh + 0.8) / 20);
+      lp = 0.7 * lp + 0.3 * gauss(); lp2 = 0.7 * lp2 + 0.3 * lp;
+      v = sum * 0.04 * env * amp / 0.25 + breath * 0.45 * env * lp2 * amp / 0.25;
+    }
+    out[i] = v + 0.0005 * gauss();
+  }
+  return out;
+}
+const noteList = (events) => {
+  const open = new Map(), list = [];
+  for (const e of events) {
+    if (e.type === 'on') open.set(e.note, e.t);
+    else if (e.type === 'off' && open.has(e.note)) { list.push({ note: e.note, on: open.get(e.note), off: e.t }); open.delete(e.note); }
+  }
+  for (const [note, on] of open) list.push({ note, on, off: Infinity });
+  return list.sort((a, b) => a.on - b.on);
+};
+{
+  // Melody with glides: exactly the sung notes, no passing notes.
+  for (const glideMs of [40, 70, 110]) {
+    const melody = [[57, .10, .60], [60, .60, 1.10], [64, 1.10, 1.60], [67, 1.60, 2.10], [62, 2.10, 2.60], [69, 2.60, 3.20]]
+      .map(([midi, start, end]) => ({ midi, start, end }));
+    const { events } = run(realVoice(melody, 3.6, { glideMs }));
+    const list = noteList(events).map((x) => x.note);
+    ok(JSON.stringify(list) === '[57,60,64,67,62,69]', `glide ${glideMs} ms: notes ${list}`);
+  }
+  // One long note with vibrato and breath: one note, no gaps.
+  for (const note of [45, 60, 74]) {
+    const { events } = run(realVoice([{ midi: note, start: 0.1, end: 3.1 }], 3.4, { vib: 40, breath: 0.12 }));
+    const list = noteList(events);
+    ok(list.length === 1 && list[0].note === note, `sustained ${note}: ${list.length} notes`);
+  }
+  // Noise only: no notes, confidence meter stays at zero.
+  const noise = new Float32Array(2 * FS);
+  let rs = 3;
+  for (let i = 0; i < noise.length; i++) { rs = (rs * 1664525 + 1013904223) >>> 0; noise[i] = 0.004 * (rs / 4294967296 - 0.5); }
+  const e = new VoiceEngine(); e.setParams({}); e.prepare(FS);
+  let maxConf = 0, got = 0;
+  for (let p = 0; p < noise.length; p += 128) {
+    got += e.process(noise.subarray(p, p + 128), 128).length;
+    maxConf = Math.max(maxConf, e.meters.confidence);
+  }
+  ok(got === 0, 'noise makes no events');
+  ok(maxConf < 0.05, `confidence meter on noise: ${maxConf.toFixed(2)}`);
+}
+
 console.log(`${checks} checks, ${fails} failed`);
 process.exit(fails ? 1 : 0);

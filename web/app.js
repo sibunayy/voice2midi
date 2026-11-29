@@ -41,7 +41,8 @@ const GROUPS = [
     { k: 'snapStrength', kind: 'range', label: 'Snap strength', min: 0, max: 1, step: 0.01, fmt: (v) => Math.round(v * 100) + '%' },
     { k: 'hysteresisCents', kind: 'range', label: 'Note hold', min: 0, max: 50, step: 1, fmt: (v) => v + ' c' },
     { k: 'attackSettleMs', kind: 'range', label: 'Attack settle', min: 0, max: 150, step: 5, fmt: (v) => v + ' ms' },
-    { k: 'stableHops', kind: 'range', label: 'Stability', min: 1, max: 8, step: 1, fmt: (v) => v + ' hops' },
+    { k: 'changeMs', kind: 'range', label: 'Note change time', min: 0, max: 120, step: 1, fmt: (v) => v + ' ms' },
+    { k: 'stableHops', kind: 'range', label: 'Start stability', min: 1, max: 8, step: 1, fmt: (v) => v + ' hops' },
   ] },
   { name: 'Drift & Pitch Bend', items: [
     { k: 'driftCompensation', kind: 'check', label: 'Drift compensation' },
