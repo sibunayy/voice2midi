@@ -83,6 +83,14 @@ int VoiceEngine::snap(double m) const {
 }
 
 void VoiceEngine::hop(int offset, EventSink& sink) {
+    info = HopInfo {};
+    info.sampleOffset = offset;
+    hopImpl(offset, sink);
+    info.held = held;
+    if (observer != nullptr) observer->onHop(info);
+}
+
+void VoiceEngine::hopImpl(int offset, EventSink& sink) {
     const bool wasOpen = gate.isOpen();
     const bool onset = gate.update(envelope, power, gateDb, params.onsetDb);
     // An attack can arrive before the pitch of the new syllable is known. Remember it
@@ -103,6 +111,8 @@ void VoiceEngine::hop(int offset, EventSink& sink) {
     PitchDetector::Result pr;
     if (gate.isOpen()) pr = detector.analyze(newest);
     meters.levelDb.store(gate.level());
+    info.frequency = pr.frequency; info.confidence = pr.confidence;
+    info.levelDb = gate.level(); info.gateOpen = gate.isOpen(); info.onset = onset;
     {
         // Smooth the meter: quick rise, slower fall. Zero under the gate.
         const float target = gate.isOpen() ? pr.confidence : 0.0f;
@@ -128,6 +138,7 @@ void VoiceEngine::hop(int offset, EventSink& sink) {
     }
     const bool voiced = gate.isOpen() && pr.frequency > 0.0f && confident;
     prevVoiced = voiced;
+    info.voiced = voiced;
     if (!voiced) {
         meters.sungNote.store(-1.0f);
         candidate = -1; candidateCount = 0; changeTime = 0.0;
@@ -158,6 +169,7 @@ void VoiceEngine::hop(int offset, EventSink& sink) {
         m = 0.5 * (median[0] + median[1]);
     }
     meters.sungNote.store((float) m);
+    info.sung = (float) m;
     voicedTime += hopSeconds;
     history[historyPos] = m;
     historyPos = (historyPos + 1) & 7;

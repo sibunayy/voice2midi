@@ -169,6 +169,17 @@ void Voice2MidiProcessor::prepareToPlay(double sampleRate, int samplesPerBlock) 
     monoBuffer.setSize(1, jmax(512, samplesPerBlock), false, true, true);
     engine.setParams(readParams());
     engine.prepare(sampleRate);
+    currentRate = sampleRate;
+    recorder.prepare(sampleRate);
+    engine.setObserver(&recorder);
+}
+
+File Voice2MidiProcessor::debugTakeFolder() {
+    return File::getSpecialLocation(File::userDocumentsDirectory).getChildFile("Voice2Midi").getChildFile("Debug Takes");
+}
+
+File Voice2MidiProcessor::saveDebugTake() {
+    return recorder.save(debugTakeFolder(), readParams());
 }
 
 void Voice2MidiProcessor::reset() {
@@ -179,9 +190,11 @@ namespace {
 // Converts engine events into JUCE MIDI messages at the right sample position.
 struct MidiBufferSink final : v2m::EventSink {
     MidiBuffer& out;
+    DebugRecorder* recorder = nullptr;
     int base = 0;
     explicit MidiBufferSink(MidiBuffer& m) : out(m) {}
     void add(const v2m::MidiEvent& e) override {
+        if (recorder != nullptr) recorder->onEvent(e);
         const int t = base + e.sampleOffset;
         switch (e.type) {
             case v2m::MidiEvent::NoteOn:
@@ -222,7 +235,10 @@ void Voice2MidiProcessor::processBlock(AudioBuffer<float>& buffer, MidiBuffer& m
             if (numCh > 1) FloatVectorOperations::multiply(mono, 1.0f / (float) numCh, n);
         }
         sink.base = start;
+        const bool rec = recorder.beginChunk();
+        sink.recorder = rec ? &recorder : nullptr;
         engine.process(mono, n, sink);
+        if (rec) recorder.endChunk(mono, n);
     }
 
     if (ptr.passAudio->load() < 0.5f) buffer.clear();

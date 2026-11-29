@@ -109,6 +109,50 @@ Measured detection delay (tests in `tests/test_main.cpp`, 48 kHz):
 
 CPU use: about 2–4 % of one CPU core.
 
+## Debug takes (send me a problem)
+
+When a note goes wrong, click **Save debug take** at the top right of the plugin.
+The plugin saves the last 30 seconds to `Documents/Voice2Midi/Debug Takes/`. **Open folder** shows the folder.
+
+Each take has four files:
+
+| File | Content |
+|---|---|
+| `take-…wav` | Your voice as the plugin heard it (before Input Gain) |
+| `take-…-params.txt` | All plugin settings |
+| `take-…-hops.csv` | Pitch, confidence, level and note decision every 64 samples |
+| `take-…-midi.csv` | The MIDI notes the plugin sent |
+
+Send the files and say what went wrong (for example "at 12 s the long note breaks into 3 notes").
+The offline runner replays the take with the same settings:
+
+```
+build/v2m_offline take-….wav --params take-…-params.txt --notes notes.csv --hops hops.csv
+```
+
+## Real-voice benchmark
+
+`bench/run_bench.py` scores the engine on real singing: the
+[vocadito](https://zenodo.org/records/5578807) data set (40 solo singers, note labels by 2 people, CC BY 4.0).
+CI runs it on every push and fails if the result is worse than `bench/baseline.json`.
+
+```
+pip install -r bench/requirements.txt
+python bench/run_bench.py --runner build/v2m_offline --data path/to/vocadito --per-track
+```
+
+| Metric | Meaning | Better |
+|---|---|---|
+| noteF | Notes with the right pitch and a start within 50 ms (F-measure) | Higher |
+| noteF_off | The same, and the note also ends at the right time | Higher |
+| onsetF | Note starts within 50 ms, pitch ignored | Higher |
+| coverage | Share of sung time with the right note sounding | Higher |
+| extraPerMin | Played notes that match no sung note, per minute | Lower |
+| fragments | Extra notes per sung note (broken long notes, passing notes) | Lower |
+| latencyMs | Median delay of note starts after the label | Lower |
+
+Two human annotators agree at about noteF 0.63, coverage 0.76 and 0.08 fragments. That is the practical best score.
+
 ## Build from source
 
 Requirements: CMake 3.22+, a C++17 compiler (Xcode, Visual Studio 2022, or GCC/Clang). CMake downloads JUCE 8.0.9.
@@ -133,6 +177,10 @@ src/dsp/            Sound analysis. Plain C++17, no JUCE. Tested on its own.
   Scales            Scale tables
 src/PluginProcessor JUCE plugin: parameters, audio to MIDI
 src/PluginEditor    User interface
+  EngineParamsIO    Settings as text (debug takes, offline runner)
+src/DebugRecorder   Keeps the last 30 s for "Save debug take"
+tools/v2m_offline   Plays a WAV file through the engine, writes notes and analysis
+bench/              Real-voice benchmark (vocadito + mir_eval)
 tests/              Unit tests with synthetic voice signals
 ```
 

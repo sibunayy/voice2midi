@@ -23,6 +23,24 @@ struct EventSink {
     virtual void add(const MidiEvent& e) = 0;
 };
 
+// State of one analysis hop, for debug logs and the offline runner.
+struct HopInfo {
+    int sampleOffset = 0;      // position of the hop inside the current process() call
+    float frequency = 0.0f;    // detected pitch, Hz (0 = none)
+    float confidence = 0.0f;   // raw detector confidence
+    float levelDb = -120.0f;   // peak level after input gain
+    bool gateOpen = false;
+    bool onset = false;
+    bool voiced = false;
+    float sung = -1.0f;        // filtered fractional MIDI note, -1 = none
+    int held = -1;             // held note after this hop, -1 = none
+};
+
+struct HopObserver {
+    virtual ~HopObserver() = default;
+    virtual void onHop(const HopInfo& h) = 0; // called on the audio thread
+};
+
 struct EngineParams {
     // Input
     float inputGainDb = 0.0f;
@@ -88,6 +106,8 @@ public:
     void process(const float* mono, int numSamples, EventSink& sink);
     void allNotesOff(int sampleOffset, EventSink& sink);
     void requestDriftReset() { driftResetRequested.store(true); }
+    // Optional per-hop observer (debug take recorder, offline runner). nullptr = off.
+    void setObserver(HopObserver* o) { observer = o; }
 
     // Estimated detection latency in samples (for optional host reporting).
     int estimatedLatencySamples() const;
@@ -97,6 +117,7 @@ public:
 
 private:
     void hop(int offset, EventSink& sink);
+    void hopImpl(int offset, EventSink& sink);
     int snap(double m) const;
     void startNotes(int note, int velocity, int offset, EventSink& sink);
     void changeNotes(int note, int velocity, int offset, EventSink& sink);
@@ -141,6 +162,8 @@ private:
     double bendSmoothed = 0.0;
     int lastBendSent = 8192;
     int hopsSinceBend = 0;
+    HopObserver* observer = nullptr;
+    HopInfo info;
 };
 
 } // namespace v2m

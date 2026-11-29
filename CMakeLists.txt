@@ -19,6 +19,10 @@ add_library(v2m_dsp STATIC
 target_include_directories(v2m_dsp PUBLIC src/dsp)
 set_target_properties(v2m_dsp PROPERTIES POSITION_INDEPENDENT_CODE ON)
 
+# Offline runner: replays WAV files (debug takes, benchmark audio) through the engine.
+add_executable(v2m_offline tools/v2m_offline.cpp)
+target_link_libraries(v2m_offline PRIVATE v2m_dsp)
+
 if(V2M_BUILD_TESTS)
     enable_testing()
     add_executable(v2m_tests tests/test_main.cpp)
@@ -53,6 +57,17 @@ if(V2M_BUILD_PLUGIN)
         VST3_CATEGORIES Fx Analyzer
         MICROPHONE_PERMISSION_ENABLED TRUE
         MICROPHONE_PERMISSION_TEXT "Voice2Midi listens to your voice and turns it into MIDI notes.")
+
+    if(V2M_BUILD_TESTS)
+        # Debug take recorder test (needs JUCE for WAV writing).
+        juce_add_console_app(v2m_recorder_tests PRODUCT_NAME "v2m_recorder_tests")
+        target_sources(v2m_recorder_tests PRIVATE tests/test_recorder.cpp)
+        target_include_directories(v2m_recorder_tests PRIVATE src)
+        target_compile_definitions(v2m_recorder_tests PRIVATE JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0)
+        target_link_libraries(v2m_recorder_tests PRIVATE v2m_dsp juce::juce_audio_formats
+            PUBLIC juce::juce_recommended_config_flags)
+        add_test(NAME recorder_tests COMMAND v2m_recorder_tests)
+    endif()
 
     target_sources(Voice2Midi PRIVATE
         src/PluginProcessor.cpp
