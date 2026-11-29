@@ -1,4 +1,5 @@
 #pragma once
+#include "DebugRecorder.h"
 #include "Parameters.h"
 #include "dsp/VoiceEngine.h"
 #include <juce_audio_processors/juce_audio_processors.h>
@@ -37,9 +38,16 @@ public:
 
     juce::AudioProcessorValueTreeState apvts;
     v2m::VoiceEngine engine;
+    DebugRecorder recorder;
+
+    // Message thread. Saves the last 30 s (audio, analysis, MIDI, settings).
+    // Returns the WAV file, or {} on failure.
+    juce::File saveDebugTake();
+    static juce::File debugTakeFolder();
 
 private:
     v2m::EngineParams readParams() const;
+    double currentRate = 48000.0;
     // Raw parameter values, cached once so the audio thread never builds strings.
     struct Ptrs {
         std::atomic<float>* inputGain = nullptr;

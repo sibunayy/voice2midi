@@ -5,3 +5,4 @@ build-*/
 .vs/
 .vscode/
 .idea/
+__pycache__/

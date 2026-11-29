@@ -14,7 +14,7 @@ jobs:
       matrix:
         include:
           - name: macOS
-            os: macos-14
+            os: macos-latest
             cmake_args: '-DCMAKE_OSX_ARCHITECTURES="arm64;x86_64" -DCMAKE_OSX_DEPLOYMENT_TARGET=11.0'
           - name: Windows
             os: windows-latest
@@ -65,3 +65,50 @@ jobs:
         with:
           name: Voice2Midi-VST3-${{ matrix.name }}
           path: build/Voice2Midi_artefacts/Release/VST3/Voice2Midi.vst3
+
+  benchmark:
+    name: Real-voice benchmark
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build engine and offline runner
+        run: |
+          cmake -B build-dsp -DV2M_BUILD_PLUGIN=OFF -DV2M_BUILD_TESTS=OFF -DCMAKE_BUILD_TYPE=Release
+          cmake --build build-dsp --parallel 4 --target v2m_offline
+
+      - name: Cache vocadito data set
+        id: cache
+        uses: actions/cache@v4
+        with:
+          path: vocadito
+          key: vocadito-zenodo-5578807
+
+      - name: Download vocadito (CC BY 4.0, zenodo record 5578807)
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: |
+          curl -sSL -o vocadito.zip "https://zenodo.org/records/5578807/files/vocadito.zip?download=1"
+          mkdir vocadito && unzip -q vocadito.zip -d vocadito && rm -rf vocadito/__MACOSX
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Score
+        shell: bash
+        run: |
+          pip install -q -r bench/requirements.txt
+          set +e
+          python bench/run_bench.py --runner build-dsp/v2m_offline --data vocadito \
+            --json bench-result.json --baseline bench/baseline.json --check > bench.txt 2>&1
+          status=$?
+          cat bench.txt
+          { echo '## Real-voice benchmark (vocadito, 40 tracks)'; echo '```'; cat bench.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          exit $status
+
+      - name: Upload result
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: benchmark-result
+          path: bench-result.json

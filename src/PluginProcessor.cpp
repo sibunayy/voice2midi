@@ -32,7 +32,7 @@ AudioProcessorValueTreeState::ParameterLayout createParameterLayout() {
     f(ParamID::sensitivity, "Sensitivity", { 0.0f, 1.0f, 0.01f }, 0.5f, pct);
     b(ParamID::advanced, "Advanced Gate", false);
     f(ParamID::gate, "Gate Threshold", { -80.0f, -10.0f, 0.5f }, -50.0f, dB);
-    f(ParamID::confidence, "Pitch Confidence", { 0.40f, 0.98f, 0.01f }, 0.70f, pct);
+    f(ParamID::confidence, "Pitch Confidence", { 0.40f, 0.98f, 0.01f }, 0.80f, pct);
     f(ParamID::lowest, "Lowest Pitch", NormalisableRange<float>(50.0f, 400.0f, 1.0f, 0.5f), 80.0f, hz);
     f(ParamID::highest, "Highest Pitch", NormalisableRange<float>(400.0f, 2000.0f, 1.0f, 0.5f), 1400.0f, hz);
 
@@ -41,12 +41,12 @@ AudioProcessorValueTreeState::ParameterLayout createParameterLayout() {
     c(ParamID::scale, "Scale", v2m::scaleNames(), 0);
     f(ParamID::snap, "Snap Strength", { 0.0f, 1.0f, 0.01f }, 1.0f, pct);
     f(ParamID::hysteresis, "Note Hold", { 0.0f, 50.0f, 1.0f }, 25.0f, ct);
-    i(ParamID::stability, "Note Stability", 1, 8, 2);
-    f(ParamID::changeTime, "Note Change Time", { 0.0f, 120.0f, 1.0f }, 30.0f, ms);
-    f(ParamID::minNote, "Min Note Length", { 0.0f, 200.0f, 1.0f }, 40.0f, ms);
+    i(ParamID::stability, "Note Stability", 1, 8, 4);
+    f(ParamID::changeTime, "Note Change Time", { 0.0f, 120.0f, 1.0f }, 15.0f, ms);
+    f(ParamID::minNote, "Min Note Length", { 0.0f, 200.0f, 1.0f }, 60.0f, ms);
     f(ParamID::release, "Release Hold", { 5.0f, 200.0f, 1.0f }, 30.0f, ms);
     b(ParamID::retrigger, "Retrigger On Attack", true);
-    f(ParamID::settle, "Attack Settle", { 0.0f, 80.0f, 1.0f }, 0.0f, ms);
+    f(ParamID::settle, "Attack Settle", { 0.0f, 80.0f, 1.0f }, 20.0f, ms);
     for (int pc = 0; pc < 12; ++pc)
         b(ParamID::custom(pc), String("Custom ") + v2m::keyNames()[pc], true);
 
@@ -169,6 +169,17 @@ void Voice2MidiProcessor::prepareToPlay(double sampleRate, int samplesPerBlock) 
     monoBuffer.setSize(1, jmax(512, samplesPerBlock), false, true, true);
     engine.setParams(readParams());
     engine.prepare(sampleRate);
+    currentRate = sampleRate;
+    recorder.prepare(sampleRate);
+    engine.setObserver(&recorder);
+}
+
+File Voice2MidiProcessor::debugTakeFolder() {
+    return File::getSpecialLocation(File::userDocumentsDirectory).getChildFile("Voice2Midi").getChildFile("Debug Takes");
+}
+
+File Voice2MidiProcessor::saveDebugTake() {
+    return recorder.save(debugTakeFolder(), readParams());
 }
 
 void Voice2MidiProcessor::reset() {
@@ -179,9 +190,11 @@ namespace {
 // Converts engine events into JUCE MIDI messages at the right sample position.
 struct MidiBufferSink final : v2m::EventSink {
     MidiBuffer& out;
+    DebugRecorder* recorder = nullptr;
     int base = 0;
     explicit MidiBufferSink(MidiBuffer& m) : out(m) {}
     void add(const v2m::MidiEvent& e) override {
+        if (recorder != nullptr) recorder->onEvent(e);
         const int t = base + e.sampleOffset;
         switch (e.type) {
             case v2m::MidiEvent::NoteOn:
@@ -222,7 +235,10 @@ void Voice2MidiProcessor::processBlock(AudioBuffer<float>& buffer, MidiBuffer& m
             if (numCh > 1) FloatVectorOperations::multiply(mono, 1.0f / (float) numCh, n);
         }
         sink.base = start;
+        const bool rec = recorder.beginChunk();
+        sink.recorder = rec ? &recorder : nullptr;
         engine.process(mono, n, sink);
+        if (rec) recorder.endChunk(mono, n);
     }
 
     if (ptr.passAudio->load() < 0.5f) buffer.clear();

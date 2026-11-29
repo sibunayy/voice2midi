@@ -65,6 +65,9 @@ private:
     std::array<juce::TextButton, 12> customButtons;
     std::array<std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment>, 12> customAtts;
     juce::Rectangle<int> customArea;
+    juce::TextButton saveTakeButton { "Save debug take" };
+    juce::TextButton openTakesButton { "Open folder" };
+    juce::Label takeStatus;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(Voice2MidiEditor)
 };

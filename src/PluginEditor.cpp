@@ -218,6 +218,27 @@ Voice2MidiEditor::Voice2MidiEditor(Voice2MidiProcessor& p)
         customAtts[(size_t) pc] = std::make_unique<AudioProcessorValueTreeState::ButtonAttachment>(proc.apvts, ParamID::custom(pc), b);
     }
 
+    saveTakeButton.setTooltip("Saves the last 30 seconds of input, analysis and MIDI to Documents/Voice2Midi/Debug Takes.");
+    saveTakeButton.onClick = [this] {
+        const auto wav = proc.saveDebugTake();
+        if (wav == File {}) {
+            takeStatus.setText("Could not save the debug take.", dontSendNotification);
+        } else {
+            takeStatus.setText("Saved " + wav.getFileName() + " (last 30 s)", dontSendNotification);
+        }
+    };
+    openTakesButton.onClick = [] {
+        auto dir = Voice2MidiProcessor::debugTakeFolder();
+        dir.createDirectory();
+        dir.startAsProcess();
+    };
+    takeStatus.setFont(FontOptions(12.0f));
+    takeStatus.setJustificationType(Justification::centredRight);
+    takeStatus.setColour(Label::textColourId, dim);
+    addAndMakeVisible(saveTakeButton);
+    addAndMakeVisible(openTakesButton);
+    addAndMakeVisible(takeStatus);
+
     setSize(1060, 760);
     startTimerHz(30);
 }
@@ -340,7 +361,14 @@ void Voice2MidiEditor::layoutColumn(Column& col) {
 
 void Voice2MidiEditor::resized() {
     auto area = getLocalBounds().reduced(16);
-    area.removeFromTop(28);
+    {
+        auto top = area.removeFromTop(28);
+        openTakesButton.setBounds(top.removeFromRight(100).reduced(0, 2));
+        top.removeFromRight(6);
+        saveTakeButton.setBounds(top.removeFromRight(130).reduced(0, 2));
+        top.removeFromRight(8);
+        takeStatus.setBounds(top.removeFromRight(320));
+    }
     display.setBounds(area.removeFromTop(170));
     area.removeFromTop(12);
     const int gap = 12;

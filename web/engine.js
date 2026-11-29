@@ -255,15 +255,16 @@ class OnsetGate {
 
 // ---------- Voice engine ----------
 export const HOP = 64;
-const MAX_SLIDE_SPEED = 35; // semitones per second
+const LONG_MASK = 127; // pitch history for the drift guard (128 hops)
 
 export const DEFAULT_PARAMS = {
-  inputGainDb: 0, sensitivity: 0.5, advanced: false, gateDb: -50, confidence: 0.70,
+  inputGainDb: 0, sensitivity: 0.5, advanced: false, gateDb: -50, confidence: 0.80,
   lowestHz: 90, highestHz: 1400,
   key: 0, scale: 0, customMask: 0x0fff, snapStrength: 1, hysteresisCents: 25,
-  stableHops: 2, changeMs: 30, minNoteMs: 40, releaseMs: 30, retrigger: true,
-  attackSettleMs: 0, settleCents: 25, slideRate: 4, onsetDb: 14,
-  driftCompensation: false, driftSeconds: 6,
+  stableHops: 4, changeMs: 15, minNoteMs: 60, releaseMs: 30, retrigger: true,
+  glideSpeed: 35, moveSt: 0.8, moveWindowMs: 60, farSt: 1.2,
+  attackSettleMs: 20, settleCents: 25, slideRate: 4, onsetDb: 14,
+  tuningCents: 0, driftCompensation: false, driftSeconds: 6, driftMaxSpeed: 8,
   bendEnabled: false, bendRange: 2, bendAmount: 1, bendSmoothMs: 15,
   channel: 1, octave: 0, transpose: 0, dynamicVelocity: true, fixedVelocity: 100,
   chord: 0, inversion: 0, openVoicing: false, legato: false,
@@ -277,6 +278,7 @@ export class VoiceEngine {
     this.gate = new OnsetGate();
     this.meters = { sungNote: -1, heldNote: -1, centsOff: 0, driftCents: 0, levelDb: -120, confidence: 0 };
     this.median = [0, 0, 0]; this.history = new Float64Array(8);
+    this.longHist = new Float64Array(LONG_MASK + 1);
     this.drift = 0;
     this.events = [];
     this.driftResetRequested = false;
@@ -300,6 +302,7 @@ export class VoiceEngine {
     this.heldTime = 0; this.unvoicedTime = 0; this.timeSinceOnset = 1;
     this.medianCount = 0; this.medianPos = 0;
     this.historyCount = 0; this.historyPos = 0; this.voicedTime = 0;
+    this.longCount = 0; this.longPos = 0; this.timeSinceArticulation = 1;
     this.bendSmoothed = 0; this.lastBendSent = 8192; this.hopsSinceBend = 0;
     this.meters.heldNote = -1; this.meters.sungNote = -1;
   }
@@ -315,7 +318,7 @@ export class VoiceEngine {
     else {
       const s = clamp(q.sensitivity, 0, 1);
       this.gateDb = -30 - 40 * s;
-      this.confThreshold = 0.88 - 0.38 * s;
+      this.confThreshold = 0.95 - 0.30 * s;
     }
     this.detector.setRange(q.lowestHz, q.highestHz);
     this.scaleLock.set(q.key, q.scale, q.customMask);
@@ -382,13 +385,14 @@ export class VoiceEngine {
 
     this.heldTime += this.hopSeconds;
     this.timeSinceOnset += this.hopSeconds;
+    this.timeSinceArticulation = onset ? 0 : this.timeSinceArticulation + this.hopSeconds;
     if (this.held >= 0 && this.activeChannel !== P.channel) this.stopNotes(offset);
 
     // Starting a note needs the full confidence. A sounding note keeps tracking with a
     // lower confidence while the pitch stays near the held note.
     let confident = pr.confidence >= this.confThreshold;
     if (!confident && this.held >= 0 && pr.frequency > 0 && pr.confidence >= Math.max(0.35, this.confThreshold - 0.2)) {
-      const mm = 69 + 12 * Math.log2(pr.frequency / 440) - this.drift / 100;
+      const mm = 69 + 12 * Math.log2(pr.frequency / 440) - (this.drift + P.tuningCents) / 100;
       confident = Math.abs(mm - this.held) < 1;
     }
     const voiced = gate.open && pr.frequency > 0 && confident;
@@ -405,11 +409,13 @@ export class VoiceEngine {
           this.stopNotes(offset);
       }
       this.medianCount = 0; // do not mix pitches from before and after a gap
+      this.longCount = 0;
+      this.timeSinceArticulation = 0;
       return;
     }
     this.unvoicedTime = 0;
 
-    const raw = 69 + 12 * Math.log2(pr.frequency / 440) - this.drift / 100;
+    const raw = 69 + 12 * Math.log2(pr.frequency / 440) - (this.drift + P.tuningCents) / 100;
     this.median[this.medianPos] = raw;
     this.medianPos = (this.medianPos + 1) % 3;
     this.medianCount = Math.min(this.medianCount + 1, 3);
@@ -420,6 +426,9 @@ export class VoiceEngine {
       m = Math.max(Math.min(a, b), Math.min(Math.max(a, b), c));
     } else if (this.medianCount === 2) m = 0.5 * (md[0] + md[1]);
     this.meters.sungNote = m;
+    this.longHist[this.longPos] = m;
+    this.longPos = (this.longPos + 1) & LONG_MASK;
+    this.longCount = Math.min(this.longCount + 1, LONG_MASK + 1);
     this.voicedTime += this.hopSeconds;
     this.history[this.historyPos] = m;
     this.historyPos = (this.historyPos + 1) & 7;
@@ -460,12 +469,24 @@ export class VoiceEngine {
     if (c !== this.held) {
       const heldStillAllowed = this.scaleLock.allows(this.held) || P.snapStrength < 1;
       const margin = Math.abs(m - this.held) - Math.abs(m - c);
-      const clearlyNew = !heldStillAllowed || margin > 2 * P.hysteresisCents / 100;
+      let clearlyNew = !heldStillAllowed || margin > 2 * P.hysteresisCents / 100;
+      // Slow drift inside a held note is intonation, not a new note. A real change is a
+      // fast pitch move or a new attack. Far deviations always count.
+      if (clearlyNew && heldStillAllowed && P.moveSt > 0 && Math.abs(m - this.held) < P.farSt
+          && this.timeSinceArticulation * 1000 > P.moveWindowMs) {
+        const back = Math.min(this.longCount - 1, Math.round(P.moveWindowMs / 1000 / this.hopSeconds));
+        let lo = m, hi = m;
+        for (let k = 1; k <= back; k++) {
+          const v = this.longHist[(this.longPos - 1 - k) & LONG_MASK];
+          lo = Math.min(lo, v); hi = Math.max(hi, v);
+        }
+        if (hi - lo < P.moveSt) clearlyNew = false;
+      }
       if (clearlyNew) {
         // The new pitch must hold for the change time and must not move fast.
         // A glide between two notes passes other notes. They never hold long enough.
         if (c === this.candidate) this.changeTime += this.hopSeconds; else { this.candidate = c; this.changeTime = this.hopSeconds; }
-        if (this.pitchSpeed() > MAX_SLIDE_SPEED) this.changeTime = 0;
+        if (this.pitchSpeed() > P.glideSpeed) this.changeTime = 0;
         const jump = Math.abs(c - this.held);
         const needMs = P.changeMs * (jump >= 11 && jump <= 13 ? 1.6 : 1);
         if (this.changeTime * 1000 >= needMs && this.heldTime * 1000 >= P.minNoteMs) {
@@ -486,11 +507,12 @@ export class VoiceEngine {
     }
     if (onset || this.onsetPending > 0) this.timeSinceOnset = 0;
 
-    if (P.driftCompensation && !changed && this.heldTime > 0.08) {
+    // Drift compensation: only steady pitch teaches the tuning (not glides or scoops).
+    if (P.driftCompensation && !changed && this.heldTime > 0.08 && this.pitchSpeed() < P.driftMaxSpeed) {
       const err = m - Math.round(m);
       if (Math.abs(err) < 0.35) {
         const alpha = this.hopSeconds / Math.max(0.5, P.driftSeconds);
-        this.drift = clamp(this.drift + err * 100 * alpha, -50, 50);
+        this.drift = clamp(this.drift + err * 100 * alpha, -100, 100);
       }
     }
     this.meters.centsOff = (m - this.held) * 100;

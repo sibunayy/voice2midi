@@ -27,6 +27,7 @@ void VoiceEngine::reset() {
     heldTime = unvoicedTime = 0.0; timeSinceOnset = 1.0;
     medianCount = medianPos = 0;
     historyCount = historyPos = 0; voicedTime = 0.0;
+    longCount = longPos = 0; timeSinceArticulation = 1.0;
     bendSmoothed = 0.0; lastBendSent = 8192; hopsSinceBend = 0;
     meters.heldNote.store(-1);
     meters.sungNote.store(-1.0f);
@@ -46,7 +47,7 @@ void VoiceEngine::setParams(const EngineParams& p) {
     } else {
         const float s = std::clamp(params.sensitivity, 0.0f, 1.0f);
         gateDb = -30.0f - 40.0f * s;        // 0 -> -30 dB, 1 -> -70 dB
-        confThreshold = 0.88f - 0.38f * s;  // 0 -> 0.88,   1 -> 0.50
+        confThreshold = 0.95f - 0.30f * s;  // 0 -> 0.95,   1 -> 0.65
     }
     detector.setRange(params.lowestHz, params.highestHz);
     scaleLock.set(params.key, params.scale, params.customMask);
@@ -83,6 +84,14 @@ int VoiceEngine::snap(double m) const {
 }
 
 void VoiceEngine::hop(int offset, EventSink& sink) {
+    info = HopInfo {};
+    info.sampleOffset = offset;
+    hopImpl(offset, sink);
+    info.held = held;
+    if (observer != nullptr) observer->onHop(info);
+}
+
+void VoiceEngine::hopImpl(int offset, EventSink& sink) {
     const bool wasOpen = gate.isOpen();
     const bool onset = gate.update(envelope, power, gateDb, params.onsetDb);
     // An attack can arrive before the pitch of the new syllable is known. Remember it
@@ -103,6 +112,8 @@ void VoiceEngine::hop(int offset, EventSink& sink) {
     PitchDetector::Result pr;
     if (gate.isOpen()) pr = detector.analyze(newest);
     meters.levelDb.store(gate.level());
+    info.frequency = pr.frequency; info.confidence = pr.confidence;
+    info.levelDb = gate.level(); info.gateOpen = gate.isOpen(); info.onset = onset;
     {
         // Smooth the meter: quick rise, slower fall. Zero under the gate.
         const float target = gate.isOpen() ? pr.confidence : 0.0f;
@@ -113,6 +124,7 @@ void VoiceEngine::hop(int offset, EventSink& sink) {
 
     heldTime += hopSeconds;
     timeSinceOnset += hopSeconds;
+    timeSinceArticulation = onset ? 0.0 : timeSinceArticulation + hopSeconds;
     if (held >= 0 && activeChannel != params.channel) {
         // Channel changed while a note sounds: close it on the old channel.
         stopNotes(offset, sink);
@@ -123,11 +135,12 @@ void VoiceEngine::hop(int offset, EventSink& sink) {
     // vibrato lower the confidence, but they do not change the note.
     bool confident = pr.confidence >= confThreshold;
     if (!confident && held >= 0 && pr.frequency > 0.0f && pr.confidence >= std::max(0.35f, confThreshold - 0.2f)) {
-        const double mm = 69.0 + 12.0 * std::log2(pr.frequency / 440.0) - drift / 100.0;
+        const double mm = 69.0 + 12.0 * std::log2(pr.frequency / 440.0) - (drift + params.tuningCents) / 100.0;
         confident = std::abs(mm - held) < 1.0;
     }
     const bool voiced = gate.isOpen() && pr.frequency > 0.0f && confident;
     prevVoiced = voiced;
+    info.voiced = voiced;
     if (!voiced) {
         meters.sungNote.store(-1.0f);
         candidate = -1; candidateCount = 0; changeTime = 0.0;
@@ -141,12 +154,14 @@ void VoiceEngine::hop(int offset, EventSink& sink) {
                 stopNotes(offset, sink);
         }
         medianCount = 0;   // do not mix pitches from before and after a gap
+        longCount = 0;
+        timeSinceArticulation = 0.0;
         return;
     }
     unvoicedTime = 0.0;
 
     // Fractional MIDI note, corrected by the learned drift.
-    const double raw = 69.0 + 12.0 * std::log2(pr.frequency / 440.0) - drift / 100.0;
+    const double raw = 69.0 + 12.0 * std::log2(pr.frequency / 440.0) - (drift + params.tuningCents) / 100.0;
     median[medianPos] = raw;
     medianPos = (medianPos + 1) % 3;
     medianCount = std::min(medianCount + 1, 3);
@@ -158,6 +173,10 @@ void VoiceEngine::hop(int offset, EventSink& sink) {
         m = 0.5 * (median[0] + median[1]);
     }
     meters.sungNote.store((float) m);
+    info.sung = (float) m;
+    longHist[longPos] = m;
+    longPos = (longPos + 1) & longMask;
+    longCount = std::min(longCount + 1, longMask + 1);
     voicedTime += hopSeconds;
     history[historyPos] = m;
     historyPos = (historyPos + 1) & 7;
@@ -201,12 +220,24 @@ void VoiceEngine::hop(int offset, EventSink& sink) {
     if (c != held) {
         const bool heldStillAllowed = scaleLock.allows(held) || params.snapStrength < 1.0f;
         const double margin = std::abs(m - held) - std::abs(m - c);
-        const bool clearlyNew = !heldStillAllowed || margin > 2.0 * params.hysteresisCents / 100.0;
+        bool clearlyNew = !heldStillAllowed || margin > 2.0 * params.hysteresisCents / 100.0;
+        // Slow drift inside a held note is intonation, not a new note. A real change is a
+        // fast pitch move or a new attack. Far deviations always count.
+        if (clearlyNew && heldStillAllowed && params.moveSt > 0.0f
+            && std::abs(m - held) < params.farSt && timeSinceArticulation * 1000.0 > params.moveWindowMs) {
+            const int back = std::min(longCount - 1, (int) std::lround(params.moveWindowMs / 1000.0 / hopSeconds));
+            double lo = m, hi = m;
+            for (int k = 1; k <= back; ++k) {
+                const double v = longHist[(longPos - 1 - k) & longMask];
+                lo = std::min(lo, v); hi = std::max(hi, v);
+            }
+            if (hi - lo < params.moveSt) clearlyNew = false;
+        }
         if (clearlyNew) {
             // The new pitch must hold for the change time, and must not be moving fast.
             // A glide between two notes passes other notes. They never hold long enough.
             if (c == candidate) changeTime += hopSeconds; else { candidate = c; changeTime = hopSeconds; }
-            if (pitchSpeed() > maxSlideSpeed) changeTime = 0.0;
+            if (pitchSpeed() > params.glideSpeed) changeTime = 0.0;
             // A jump of one octave is the most common tracking error. Ask for more proof.
             const int jump = std::abs(c - held);
             const double needMs = params.changeMs * ((jump == 12 || jump == 11 || jump == 13) ? 1.6 : 1.0);
@@ -235,12 +266,13 @@ void VoiceEngine::hop(int offset, EventSink& sink) {
     }
     if (onset || onsetPending > 0.0) timeSinceOnset = 0.0;
 
-    // Drift compensation: slowly learn the singer's tuning offset.
-    if (params.driftCompensation && !changed && heldTime > 0.08) {
+    // Drift compensation: slowly learn the singer's tuning offset. Only steady pitch
+    // teaches it: glides and scoops do not show the intended note.
+    if (params.driftCompensation && !changed && heldTime > 0.08 && pitchSpeed() < params.driftMaxSpeed) {
         const double err = m - std::round(m); // semitones vs. nearest chromatic note
         if (std::abs(err) < 0.35) {
             const double alpha = hopSeconds / std::max(0.5f, params.driftSeconds);
-            drift = (float) std::clamp(drift + err * 100.0 * alpha, -50.0, 50.0);
+            drift = (float) std::clamp(drift + err * 100.0 * alpha, -100.0, 100.0);
         }
     }
 

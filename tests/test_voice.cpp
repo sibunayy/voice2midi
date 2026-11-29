@@ -369,7 +369,9 @@ static void testRandomSweep() {
         }
     }
     std::printf("  %d of %d melodies exact, %d wrong\n", total - bad, total, bad);
-    CHECK(bad <= 3, "%d of %d random melodies were wrong (limit 3)", bad, total);
+    // Limit 4: the defaults are tuned on real singing (bench/run_bench.py). Change Time 15 ms
+    // finds real note changes sooner, but very slow synthetic glides can show one passing note.
+    CHECK(bad <= 4, "%d of %d random melodies were wrong (limit 4)", bad, total);
 }
 
 int main(int argc, char** argv) {
