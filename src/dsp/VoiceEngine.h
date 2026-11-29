@@ -29,7 +29,7 @@ struct EngineParams {
     float sensitivity = 0.5f;      // 0..1. Sets gate and confidence together.
     bool advanced = false;         // true: use gateDb/confidence below.
     float gateDb = -50.0f;
-    float confidence = 0.75f;
+    float confidence = 0.70f;
     float lowestHz = 90.0f;
     float highestHz = 1400.0f;
     // Scale lock and note decision
@@ -38,7 +38,8 @@ struct EngineParams {
     uint16_t customMask = 0x0FFF;
     float snapStrength = 1.0f;     // 1 = only scale notes. Lower = accurate off-scale notes pass.
     float hysteresisCents = 25.0f;
-    int stableHops = 2;            // hops (64 samples) a new pitch must hold
+    int stableHops = 2;            // hops (64 samples) a first note must hold before it starts
+    float changeMs = 30.0f;        // time a new pitch must hold before the note changes
     float minNoteMs = 40.0f;
     float releaseMs = 30.0f;
     bool retrigger = true;
@@ -46,7 +47,7 @@ struct EngineParams {
     float settleCents = 25.0f;     // early start allowed if this close to a note
     float slideRate = 4.0f;        // semitones/second that counts as "still sliding"
 
-    float onsetDb = 10.0f;
+    float onsetDb = 14.0f;   // level rise that counts as a new syllable
     // Drift
     bool driftCompensation = false;
     float driftSeconds = 6.0f;
@@ -79,6 +80,7 @@ struct EngineMeters {
 class VoiceEngine {
 public:
     static constexpr int hopSize = 64;
+    static constexpr double maxSlideSpeed = 35.0; // semitones per second
 
     void prepare(double sampleRate);
     void reset();
@@ -102,6 +104,7 @@ private:
     Chord outputChordFor(int note) const;
     int velocityFromLevel() const;
     void updateBend(double sung, int offset, EventSink& sink, bool force);
+    double pitchSpeed() const;
 
     double fs = 48000.0;
     double hopSeconds = hopSize / 48000.0;
@@ -114,6 +117,7 @@ private:
 
     // Peak envelope: instant attack, 30 ms release. Smooth on low notes.
     float envelope = 0.0f, envRelease = 0.999f;
+    float power = 0.0f, powerCoef = 0.003f;   // 8 ms power average for attack detection
     int hopCounter = 0;
     int hopsSinceGateOpen = 0;
 
@@ -122,6 +126,10 @@ private:
     Chord activeOut;
     int activeChannel = 1;
     int candidate = -1, candidateCount = 0;
+    double changeTime = 0.0;       // time the candidate has held while a note sounds
+    bool prevVoiced = false;
+    double onsetPending = 0.0;
+    float confSmoothed = 0.0f;
     double heldTime = 0.0, unvoicedTime = 0.0, timeSinceOnset = 1.0;
     double median[3] {};
     int medianCount = 0, medianPos = 0;

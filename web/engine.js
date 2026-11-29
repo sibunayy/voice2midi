@@ -109,6 +109,8 @@ class Biquad {
 const RING = 4096, RING_MASK = RING - 1;
 const YIN_THRESHOLD = 0.2, OVERLAP = 0.75;
 
+const NO_PITCH = { frequency: 0, confidence: 0 };
+
 class PitchDetector {
   constructor() {
     this.hp = new Biquad(); this.lp1 = new Biquad(); this.lp2 = new Biquad();
@@ -199,9 +201,17 @@ class PitchDetector {
       }
     }
     if (tau < 0) {
-      if (shortFrame) { if (++this.badFrames >= 3) this.forgetPitch(); return r; }
+      // No clear dip (breathy or vibrato voice). Take the first local minimum that is
+      // almost as deep as the deepest one. This avoids octave-down errors.
       let best = 1e9;
-      for (let t = tauMin; t < tauLimit; t++) if (cmnd[t] < best) { best = cmnd[t]; tau = t; }
+      for (let t = tauMin; t < tauLimit; t++) best = Math.min(best, cmnd[t]);
+      if (best > 0.55) {
+        if (shortFrame && ++this.badFrames >= 3) this.forgetPitch();
+        return r;
+      }
+      for (let t = tauMin + 1; t < tauLimit - 1; t++) {
+        if (cmnd[t] <= best + 0.10 && cmnd[t] <= cmnd[t - 1] && cmnd[t] < cmnd[t + 1]) { tau = t; break; }
+      }
       if (tau < 0) return r;
     }
     if (shortFrame && tau >= tauLimit - 1) { if (++this.badFrames >= 3) this.forgetPitch(); return r; }
@@ -216,7 +226,7 @@ class PitchDetector {
     r.frequency = fsd / betterTau;
     r.confidence = clamp(1 - cmnd[tau], 0, 1);
     if (r.frequency < this.lowestHz * 0.97 || r.frequency > this.highestHz * 1.03) r.confidence = 0;
-    if (r.confidence >= 0.8) { this.lastTau = betterTau; this.badFrames = 0; }
+    if (r.confidence >= 0.7) { this.lastTau = betterTau; this.badFrames = 0; }
     else if (++this.badFrames >= 3) this.forgetPitch();
     return r;
   }
@@ -226,14 +236,17 @@ class PitchDetector {
 class OnsetGate {
   constructor() { this.levels = new Float32Array(16); this.reset(); }
   reset() { this.levels.fill(-120); this.pos = 0; this.levelDb = -120; this.open = false; this.armed = true; }
-  update(peak, gateDb, onsetDb) {
+  // peak opens and closes the gate. Attacks are found on the short-term power,
+  // because the peak of a voiced sound changes with the phase of its harmonics.
+  update(peak, power, gateDb, onsetDb) {
     this.levelDb = 20 * Math.log10(Math.max(peak, 1e-6));
     this.open = this.open ? this.levelDb > gateDb - 4 : this.levelDb > gateDb;
+    const powerDb = 10 * Math.log10(Math.max(power, 1e-12));
     let minPast = 1e9;
     for (let k = 4; k <= 12; k++) minPast = Math.min(minPast, this.levels[(this.pos - k) & 15]);
-    this.levels[this.pos] = this.levelDb;
+    this.levels[this.pos] = powerDb;
     this.pos = (this.pos + 1) & 15;
-    const rise = this.levelDb - minPast;
+    const rise = powerDb - minPast;
     if (this.armed && this.open && rise > onsetDb) { this.armed = false; return true; }
     if (!this.armed && rise < 0.5 * onsetDb) this.armed = true;
     return false;
@@ -242,13 +255,14 @@ class OnsetGate {
 
 // ---------- Voice engine ----------
 export const HOP = 64;
+const MAX_SLIDE_SPEED = 35; // semitones per second
 
 export const DEFAULT_PARAMS = {
-  inputGainDb: 0, sensitivity: 0.5, advanced: false, gateDb: -50, confidence: 0.75,
+  inputGainDb: 0, sensitivity: 0.5, advanced: false, gateDb: -50, confidence: 0.70,
   lowestHz: 90, highestHz: 1400,
   key: 0, scale: 0, customMask: 0x0fff, snapStrength: 1, hysteresisCents: 25,
-  stableHops: 2, minNoteMs: 40, releaseMs: 30, retrigger: true,
-  attackSettleMs: 0, settleCents: 25, slideRate: 4, onsetDb: 10,
+  stableHops: 2, changeMs: 30, minNoteMs: 40, releaseMs: 30, retrigger: true,
+  attackSettleMs: 0, settleCents: 25, slideRate: 4, onsetDb: 14,
   driftCompensation: false, driftSeconds: 6,
   bendEnabled: false, bendRange: 2, bendAmount: 1, bendSmoothMs: 15,
   channel: 1, octave: 0, transpose: 0, dynamicVelocity: true, fixedVelocity: 100,
@@ -266,20 +280,23 @@ export class VoiceEngine {
     this.drift = 0;
     this.events = [];
     this.driftResetRequested = false;
+    this.power = 0; this.powerCoef = 0.003;
   }
   prepare(sampleRate) {
     this.fs = sampleRate > 0 ? sampleRate : 48000;
     this.hopSeconds = HOP / this.fs;
     this.envRelease = Math.exp(-1 / (0.030 * this.fs));
+    this.powerCoef = 1 - Math.exp(-1 / (0.008 * this.fs));
     this.detector.prepare(this.fs);
     this.setParams(this.params);
     this.reset();
   }
   reset() {
     this.detector.reset(); this.gate.reset();
-    this.envelope = 0; this.hopCounter = 0; this.hopsSinceGateOpen = 0;
+    this.envelope = 0; this.power = 0; this.hopCounter = 0; this.hopsSinceGateOpen = 0;
     this.held = -1; this.activeOut = []; this.activeChannel = 1;
-    this.candidate = -1; this.candidateCount = 0;
+    this.candidate = -1; this.candidateCount = 0; this.changeTime = 0;
+    this.prevVoiced = false; this.confSmoothed = 0; this.onsetPending = 0;
     this.heldTime = 0; this.unvoicedTime = 0; this.timeSinceOnset = 1;
     this.medianCount = 0; this.medianPos = 0;
     this.historyCount = 0; this.historyPos = 0; this.voicedTime = 0;
@@ -289,6 +306,7 @@ export class VoiceEngine {
   setParams(p) {
     const q = this.params = { ...this.params, ...p };
     q.stableHops = clamp(q.stableHops | 0, 1, 16);
+    q.changeMs = clamp(q.changeMs, 0, 200);
     q.channel = clamp(q.channel | 0, 1, 16);
     q.fixedVelocity = clamp(q.fixedVelocity | 0, 1, 127);
     q.bendRange = clamp(q.bendRange, 1, 48);
@@ -297,7 +315,7 @@ export class VoiceEngine {
     else {
       const s = clamp(q.sensitivity, 0, 1);
       this.gateDb = -30 - 40 * s;
-      this.confThreshold = 0.92 - 0.32 * s;
+      this.confThreshold = 0.88 - 0.38 * s;
     }
     this.detector.setRange(q.lowestHz, q.highestHz);
     this.scaleLock.set(q.key, q.scale, q.customMask);
@@ -317,6 +335,7 @@ export class VoiceEngine {
       det.pushInput(x);
       const ax = Math.abs(x);
       this.envelope = ax > this.envelope ? ax : this.envelope * this.envRelease;
+      this.power += (x * x - this.power) * this.powerCoef;
       if (++this.hopCounter >= HOP) { this.hop(i); this.hopCounter = 0; }
     }
     this.meters.driftCents = this.drift;
@@ -340,31 +359,52 @@ export class VoiceEngine {
   hop(offset) {
     const P = this.params, gate = this.gate, det = this.detector;
     const wasOpen = gate.open;
-    const onset = gate.update(this.envelope, this.gateDb, P.onsetDb);
+    const onset = gate.update(this.envelope, this.power, this.gateDb, P.onsetDb);
+    // An attack can arrive before the pitch of the new syllable is known. Remember it
+    // for a short time, so a repeated syllable on the same pitch still retriggers.
+    if (onset) this.onsetPending = 0.08;
+    else this.onsetPending = Math.max(0, this.onsetPending - this.hopSeconds);
+    // A level rise inside a sound that is already tracked must not reset the tracker.
     if (!gate.open) { this.hopsSinceGateOpen = 0; det.forgetPitch(); }
-    else if (!wasOpen || onset) { this.hopsSinceGateOpen = 1; det.forgetPitch(); }
+    else if (!wasOpen || (onset && !this.prevVoiced)) { this.hopsSinceGateOpen = 1; det.forgetPitch(); }
     else this.hopsSinceGateOpen++;
     const newest = gate.open
       ? Math.max(1, Math.trunc(((2 * this.hopsSinceGateOpen - 1) * HOP / 2) / det.decimation)) : 0;
-    const pr = det.analyze(newest);
+    // Under the gate the signal is noise. Do not analyse it: the result is random.
+    const pr = gate.open ? det.analyze(newest) : NO_PITCH;
     this.meters.levelDb = gate.levelDb;
-    this.meters.confidence = pr.confidence;
+    {
+      const target = gate.open ? pr.confidence : 0;
+      this.confSmoothed += (target - this.confSmoothed) * (target > this.confSmoothed ? 0.35 : 0.06);
+      if (!gate.open && this.confSmoothed < 0.01) this.confSmoothed = 0;
+      this.meters.confidence = this.confSmoothed;
+    }
 
     this.heldTime += this.hopSeconds;
     this.timeSinceOnset += this.hopSeconds;
     if (this.held >= 0 && this.activeChannel !== P.channel) this.stopNotes(offset);
 
-    const voiced = gate.open && pr.frequency > 0 && pr.confidence >= this.confThreshold;
+    // Starting a note needs the full confidence. A sounding note keeps tracking with a
+    // lower confidence while the pitch stays near the held note.
+    let confident = pr.confidence >= this.confThreshold;
+    if (!confident && this.held >= 0 && pr.frequency > 0 && pr.confidence >= Math.max(0.35, this.confThreshold - 0.2)) {
+      const mm = 69 + 12 * Math.log2(pr.frequency / 440) - this.drift / 100;
+      confident = Math.abs(mm - this.held) < 1;
+    }
+    const voiced = gate.open && pr.frequency > 0 && confident;
+    this.prevVoiced = voiced;
     if (!voiced) {
       this.meters.sungNote = -1;
-      this.candidate = -1; this.candidateCount = 0;
+      this.candidate = -1; this.candidateCount = 0; this.changeTime = 0;
       this.historyCount = 0; this.voicedTime = 0;
       if (this.held >= 0) {
         this.unvoicedTime += this.hopSeconds;
-        if (this.unvoicedTime * 1000 >= P.releaseMs || (!gate.open && gate.levelDb < this.gateDb - 20))
+        // While the gate is open, a short loss of pitch must not end the note.
+        const holdMs = gate.open ? Math.max(P.releaseMs, 50) : P.releaseMs;
+        if (this.unvoicedTime * 1000 >= holdMs || (!gate.open && gate.levelDb < this.gateDb - 20))
           this.stopNotes(offset);
       }
-      if (this.held < 0) this.medianCount = 0;
+      this.medianCount = 0; // do not mix pitches from before and after a gap
       return;
     }
     this.unvoicedTime = 0;
@@ -422,21 +462,29 @@ export class VoiceEngine {
       const margin = Math.abs(m - this.held) - Math.abs(m - c);
       const clearlyNew = !heldStillAllowed || margin > 2 * P.hysteresisCents / 100;
       if (clearlyNew) {
-        if (c === this.candidate) this.candidateCount++; else { this.candidate = c; this.candidateCount = 1; }
-        if (this.candidateCount >= P.stableHops && this.heldTime * 1000 >= P.minNoteMs) {
+        // The new pitch must hold for the change time and must not move fast.
+        // A glide between two notes passes other notes. They never hold long enough.
+        if (c === this.candidate) this.changeTime += this.hopSeconds; else { this.candidate = c; this.changeTime = this.hopSeconds; }
+        if (this.pitchSpeed() > MAX_SLIDE_SPEED) this.changeTime = 0;
+        const jump = Math.abs(c - this.held);
+        const needMs = P.changeMs * (jump >= 11 && jump <= 13 ? 1.6 : 1);
+        if (this.changeTime * 1000 >= needMs && this.heldTime * 1000 >= P.minNoteMs) {
           this.changeNotes(c, this.velocityFromLevel(), offset);
           changed = true;
         }
-      } else { this.candidate = this.held; this.candidateCount = 0; }
-    } else { this.candidate = this.held; this.candidateCount = 0; }
+      } else { this.candidate = this.held; this.changeTime = 0; }
+    } else { this.candidate = this.held; this.changeTime = 0; }
 
-    if (!changed && onset && P.retrigger && this.timeSinceOnset > 0.08 && this.heldTime * 1000 >= P.minNoteMs) {
+    // Retrigger only on the held pitch. A pending note change replaces the held note.
+    if (changed) this.onsetPending = 0;
+    if (!changed && this.onsetPending > 0 && c === this.held && P.retrigger && this.timeSinceOnset > 0.08 && this.heldTime * 1000 >= P.minNoteMs) {
+      this.onsetPending = 0;
       const n = this.held;
       this.stopNotes(offset);
       this.startNotes(n, this.velocityFromLevel(), offset);
       changed = true;
     }
-    if (onset) this.timeSinceOnset = 0;
+    if (onset || this.onsetPending > 0) this.timeSinceOnset = 0;
 
     if (P.driftCompensation && !changed && this.heldTime > 0.08) {
       const err = m - Math.round(m);
@@ -447,6 +495,14 @@ export class VoiceEngine {
     }
     this.meters.centsOff = (m - this.held) * 100;
     this.updateBend(raw, offset, changed);
+  }
+
+  // Pitch speed in semitones per second over the last 8 voiced hops.
+  pitchSpeed() {
+    if (this.historyCount < 8) return 0;
+    const newest = this.history[(this.historyPos - 1) & 7];
+    const oldest = this.history[this.historyPos & 7];
+    return Math.abs(newest - oldest) / (7 * this.hopSeconds);
   }
 
   updateBend(sung, offset, force) {
@@ -487,7 +543,7 @@ export class VoiceEngine {
     for (const n of this.activeOut)
       this.events.push({ type: 'on', offset, channel: this.activeChannel, note: n, velocity });
     this.held = note; this.heldTime = 0;
-    this.candidate = note; this.candidateCount = 0;
+    this.candidate = note; this.candidateCount = 0; this.changeTime = 0;
     this.meters.heldNote = note;
   }
 
@@ -500,7 +556,7 @@ export class VoiceEngine {
       this.events.push({ type: 'off', offset, channel: this.activeChannel, note: n });
     this.activeOut = next;
     this.held = note; this.heldTime = 0;
-    this.candidate = note; this.candidateCount = 0;
+    this.candidate = note; this.candidateCount = 0; this.changeTime = 0;
     this.meters.heldNote = note;
   }
 
@@ -509,7 +565,7 @@ export class VoiceEngine {
       this.events.push({ type: 'off', offset, channel: this.activeChannel, note: n });
     this.activeOut = [];
     this.held = -1;
-    this.candidate = -1; this.candidateCount = 0;
+    this.candidate = -1; this.candidateCount = 0; this.changeTime = 0;
     this.unvoicedTime = 0;
     this.meters.heldNote = -1;
   }

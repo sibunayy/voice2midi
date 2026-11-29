@@ -32,7 +32,7 @@ AudioProcessorValueTreeState::ParameterLayout createParameterLayout() {
     f(ParamID::sensitivity, "Sensitivity", { 0.0f, 1.0f, 0.01f }, 0.5f, pct);
     b(ParamID::advanced, "Advanced Gate", false);
     f(ParamID::gate, "Gate Threshold", { -80.0f, -10.0f, 0.5f }, -50.0f, dB);
-    f(ParamID::confidence, "Pitch Confidence", { 0.40f, 0.98f, 0.01f }, 0.75f, pct);
+    f(ParamID::confidence, "Pitch Confidence", { 0.40f, 0.98f, 0.01f }, 0.70f, pct);
     f(ParamID::lowest, "Lowest Pitch", NormalisableRange<float>(50.0f, 400.0f, 1.0f, 0.5f), 80.0f, hz);
     f(ParamID::highest, "Highest Pitch", NormalisableRange<float>(400.0f, 2000.0f, 1.0f, 0.5f), 1400.0f, hz);
 
@@ -42,6 +42,7 @@ AudioProcessorValueTreeState::ParameterLayout createParameterLayout() {
     f(ParamID::snap, "Snap Strength", { 0.0f, 1.0f, 0.01f }, 1.0f, pct);
     f(ParamID::hysteresis, "Note Hold", { 0.0f, 50.0f, 1.0f }, 25.0f, ct);
     i(ParamID::stability, "Note Stability", 1, 8, 2);
+    f(ParamID::changeTime, "Note Change Time", { 0.0f, 120.0f, 1.0f }, 30.0f, ms);
     f(ParamID::minNote, "Min Note Length", { 0.0f, 200.0f, 1.0f }, 40.0f, ms);
     f(ParamID::release, "Release Hold", { 5.0f, 200.0f, 1.0f }, 30.0f, ms);
     b(ParamID::retrigger, "Retrigger On Attack", true);
@@ -91,6 +92,7 @@ Voice2MidiProcessor::Voice2MidiProcessor()
     ptr.snap = apvts.getRawParameterValue(ParamID::snap);
     ptr.hysteresis = apvts.getRawParameterValue(ParamID::hysteresis);
     ptr.stability = apvts.getRawParameterValue(ParamID::stability);
+    ptr.changeTime = apvts.getRawParameterValue(ParamID::changeTime);
     ptr.minNote = apvts.getRawParameterValue(ParamID::minNote);
     ptr.release = apvts.getRawParameterValue(ParamID::release);
     ptr.retrigger = apvts.getRawParameterValue(ParamID::retrigger);
@@ -140,6 +142,7 @@ v2m::EngineParams Voice2MidiProcessor::readParams() const {
     p.snapStrength = ptr.snap->load();
     p.hysteresisCents = ptr.hysteresis->load();
     p.stableHops = (int) ptr.stability->load();
+    p.changeMs = ptr.changeTime->load();
     p.minNoteMs = ptr.minNote->load();
     p.releaseMs = ptr.release->load();
     p.retrigger = ptr.retrigger->load() > 0.5f;

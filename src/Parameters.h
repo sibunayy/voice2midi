@@ -17,6 +17,7 @@ namespace ParamID {
     inline constexpr auto snap        = "snapStrength";
     inline constexpr auto hysteresis  = "hysteresis";
     inline constexpr auto stability   = "stability";
+    inline constexpr auto changeTime  = "changeMs";
     inline constexpr auto minNote     = "minNoteMs";
     inline constexpr auto release     = "releaseMs";
     inline constexpr auto retrigger   = "retrigger";

@@ -54,6 +54,7 @@ private:
         std::atomic<float>* snap = nullptr;
         std::atomic<float>* hysteresis = nullptr;
         std::atomic<float>* stability = nullptr;
+        std::atomic<float>* changeTime = nullptr;
         std::atomic<float>* minNote = nullptr;
         std::atomic<float>* release = nullptr;
         std::atomic<float>* retrigger = nullptr;

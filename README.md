@@ -72,14 +72,16 @@ Tips:
 - Sensitivity: higher = quieter and less clear sounds also make notes.
 - Input Gain: boosts or cuts the signal before analysis.
 - Lowest / Highest Pitch: the range of your voice. Notes outside are ignored. A narrow range gives fewer errors.
-- Advanced gate: separate Gate (dB) and Confidence controls.
+- Advanced gate: separate Gate (dB) and Confidence controls. A note starts at the Confidence value. A sounding note keeps tracking down to 20 points lower while the pitch stays near the note.
+- Confidence meter: shows the pitch clarity. It reads zero while the level is under the gate.
 - Min Length: a note must sound this long before it can change to a different note.
 - Release Hold: short breaks (consonants) shorter than this do not stop the note.
 
 **Notes & Scale**
 - Key, Scale, Custom scale notes: the notes that are allowed.
 - Snap Strength, Note Hold, Attack Settle: see Features.
-- Stability: the number of analysis steps (1.3 ms each) a new note must hold before it starts. Higher = fewer wrong notes, more delay.
+- Note change time (plugin: "Change Time"): how long a new pitch must hold before the note changes. Default 30 ms. A glide between two notes passes other notes. They do not hold long enough, so they make no extra notes. Lower = faster note changes, more passing notes.
+- Start stability (web slider; plugin: host automation only): the number of analysis steps (1.3 ms each) a first note must hold before it starts. Higher = fewer wrong notes, more delay.
 
 **Drift & Pitch Bend**
 - Drift compensation, Drift Speed (seconds to adapt), Reset drift.
