@@ -39,7 +39,7 @@ int main() {
         for (auto& x : block) {
             const double t = (double) n++ / fs;
             const bool on = std::fmod(t, 2.0) > 0.5;
-            x = on ? (float) (0.2 * std::sin(2 * M_PI * 220 * t) + 0.1 * std::sin(2 * M_PI * 440 * t)) : 0.0f;
+            x = on ? (float) (0.2 * std::sin(2.0 * juce::MathConstants<double>::pi * 220 * t) + 0.1 * std::sin(2.0 * juce::MathConstants<double>::pi * 440 * t)) : 0.0f;
         }
         if (rec.beginChunk()) {
             engine.process(block.data(), (int) block.size(), sink);
